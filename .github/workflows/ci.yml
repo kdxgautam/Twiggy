@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+
+jobs:
+  backend-deterministic:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: twiggy
+          POSTGRES_PASSWORD: twiggy
+          POSTGRES_DB: twiggy_genie_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U twiggy -d twiggy_genie_test"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://twiggy:twiggy@localhost:5432/twiggy_genie_test
+      DATABASE_URL_TEST: postgresql+psycopg://twiggy:twiggy@localhost:5432/twiggy_genie_test
+      JWT_SECRET_KEY: ci-only-secret-not-for-production
+      AVAILABILITY_MODE: challenge
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen --python 3.12
+      - name: Lint
+        working-directory: backend
+        run: uv run ruff check .
+      - name: Typecheck
+        working-directory: backend
+        run: uv run mypy app
+      - name: Run migrations
+        working-directory: backend
+        run: uv run alembic upgrade head
+      - name: Run deterministic tests
+        working-directory: backend
+        run: uv run pytest -v

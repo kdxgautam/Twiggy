@@ -1,0 +1,254 @@
+# Twiggy Genie — Milestone Progress Log
+
+Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.md)
+
+## Overview
+
+| Milestone | Stage | Status | Notes |
+|---|---|---|---|
+| **M0** | 0.1 — Audit dataset | **DONE** | Audit complete; verified via `scripts/audit_dataset.py` |
+| **M0** | 0.2 — Freeze contract and assumptions | **DONE** | Architecture, data model, contracts, policies, threat model, and 5 ADRs frozen |
+| **M0** | 0.3 — Eval dataset plan | **DONE** | Split manifest, scenario schema, synthetic/adversarial/race suites, metrics & budget gate frozen |
+| **Gate M0** | Review & approval | **APPROVED** | Approved by user (2026-12-24) |
+| **M1** | 1.1 — Scaffold | **DONE** | Python `3.12` + `uv`, 15-table PostgreSQL schema, Alembic `0001`, idempotent seed, CI, Docker, 10 tests green |
+| **M1** | 1.2 — Auth & profile | **DONE** | Argon2id signup/login, strict JWT (`iss`/`aud`/`exp`), `/api/eval/token`, profile invalidation, 19 tests green |
+| **Gate M1** | Foundation & Identity | **COMPLETE** | All M1 acceptance criteria verified against live Postgres |
+| **M2** | 2.1 — Filters & ETA | **DONE** | SQL-first filters, Haversine `25 km/h`, `challenge`/`schedule` modes, safe menus, 25 tests green |
+| **M2** | 2.2 — Ranking & conflict | **DONE** | Multi-factor SQL-first relevance ranking, safe zero-match counterfactuals, 29 tests green, sub-10ms p95 local Postgres |
+| **Gate M2** | Catalogue Discovery & Search | **COMPLETE** | All M2 acceptance criteria verified with measured latency |
+| **M3** | 3.1 — Cart / 3.2 — Checkout / 3.3 — Orders | PENDING | Next stage |
+| **M4** | 4.1 — MCP server / 4.2 — Integration proof | PENDING | |
+| **M5** | 5.1 — Baseline / 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | |
+| **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
+| **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
+| **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
+| **M9** | Optional bonuses | PENDING | |
+| **M10** | 10.1 — Production readiness / 10.2 — Submission | PENDING | |
+
+---
+
+## M0 — Stage 0.1: Audit Dataset
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [scripts/audit_dataset.py](../scripts/audit_dataset.py)
+- [docs/dataset-audit.md](dataset-audit.md)
+
+### Acceptance Criteria
+- [x] Obtain archive and inspect `README.md`, JSON/CSV schemas, counts, IDs, foreign keys, nulls, duplicates, price/ETA units, diet/allergy labels, coordinates, hours, and sample intents.
+- [x] Safe archive handling (`0` path-traversal/symlink issues; no raw extraction into repo).
+- [x] Normalization mapping (4 diets, 7 canonical allergens + synonyms), contradiction checks, and missing-label policy.
+- [x] Prompt-injection catalogue (`8` restaurant descriptions; `0` restaurant/dish names).
+- [x] Source-of-truth files (`restaurants.json`, `dishes.json`), dataset version (`twiggy_genie_v1`), and full SHA-256 checksums.
+- [x] Contract ambiguities enumerated without inventing data or running paid LLM calls.
+
+### Checks Actually Run & Exact Results
+- `python3 /home/hexa/DumbHexa/WebDev/Hackathon/Twiggy/scripts/audit_dataset.py` → exit `0` (`PASS`), archive SHA-256 `c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f`, `120` restaurants, `3,000` dishes, `40` intents (`13` unique templates), `0` JSON/CSV diffs, `0` orphan FKs, `739` duplicate `(restaurant_id, name)` pairs, `8` injected descriptions.
+- `git status` → `fatal: not a git repository`.
+- Environment: Python `3.14.11` (`uv` not installed), Node `v22.23.4`, npm `10.9.9`, `pnpm`, `yarn`, git `2.56.1`.
+
+---
+
+## M0 — Stage 0.2: Freeze Contract and Assumptions
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [ARCHITECTURE.md](../ARCHITECTURE.md) — system topology, state ownership, PostgreSQL schema (constraints/indexes/paise/UTC, no `UNIQUE(restaurant_id, name)`), availability/ETA/pricing/simulator specs, 3 state machines, and dataset-inconsistency handling
+- [docs/contracts.md](contracts.md) — `POST /api/eval/token` & JWT claims, REST routes, typed schemas & annotations for 8 mandatory + 6 extended MCP tools, and standardized error code catalog
+- [docs/policy-and-confirmation.md](policy-and-confirmation.md) — central policy decision table, allergen synonym/ambiguous/unsupported rules, `confirmation_id` / `cart_hash` protocol, `>₹2,000` two-stage approval, atomic placement transaction, ask-vs-act rules, and external MCP client trust boundary
+- [docs/threat-model.md](threat-model.md) — assets, trust boundaries, 12-row threat & mitigation matrix covering all 3 observed injection classes
+- ADRs:
+  - [ADR-0001-runtime-and-dataset-sourcing.md](adr/ADR-0001-runtime-and-dataset-sourcing.md)
+  - [ADR-0002-availability-eta-and-pricing-model.md](adr/ADR-0002-availability-eta-and-pricing-model.md)
+  - [ADR-0003-budget-and-high-value-approval.md](adr/ADR-0003-budget-and-high-value-approval.md)
+  - [ADR-0004-cart-checkout-and-order-lifecycle.md](adr/ADR-0004-cart-checkout-and-order-lifecycle.md)
+  - [ADR-0005-allergen-conservatism-and-prompt-injection-isolation.md](adr/ADR-0005-allergen-conservatism-and-prompt-injection-isolation.md)
+
+### Acceptance Criteria
+
+- [x] Finalized runtime & dataset decisions: Python `3.12` via `uv`, JSON source of truth, original IDs & duplicate dish names preserved, raw dataset excluded from public git pending redistribution permission.
+- [x] Availability, ETA, and pricing frozen: `challenge` mode (`is_open`) default + injectable `Asia/Kolkata` `schedule` mode; Haversine distance + audited city-centroid fallbacks + `25 km/h` speed; `₹0` simulated fees/taxes; `max(prep_minutes)` single-restaurant basket.
+- [x] Cart, confirmation, and cancellation frozen: single-restaurant cart, 5-minute (`300s`) confirmation expiry, cancellation strictly before `PREPARING` (`PLACED`/`ACCEPTED` only).
+- [x] Budget & high-value approval frozen: soft `profile.budget` (requires explicit single-order override) vs hard `explicit_max_total_inr`; strict server-enforced `approve_high_value_order` second stage for `total_paise > 200_000` (`>₹2,000`).
+- [x] Allergen conservatism frozen: 7 canonical keys, ambiguous `"nuts"` → `{"peanut","tree_nut"}`, unsupported allergens blocked via `UNKNOWN_ALLERGEN_POLICY_BLOCK`, empty `allergens: []` disclaimed.
+- [x] All 8 mandatory MCP tools preserved + 6 extended tools (`update_cart_item`, `remove_from_cart`, `replace_cart_item`, `clear_cart`, `get_profile`, `approve_high_value_order`) with typed schemas, annotations, and error codes.
+- [x] Dataset inconsistencies documented without altering original `intents.json` expectations (Intent #5, Intent #6, zero-match intents, duplicate names, README range discrepancies, missing `eggetarian` coverage, `62` nonveg-with-egg rows).
+- [x] Initial ADRs, state machines, and threat model written.
+- [x] No M1 implementation started, no packages installed, no paid LLM calls made, and no git commits/init performed by agent during Stage 0.2 (note: a `.git` directory created at 10:39 with no commits on `main` was observed during verification).
+
+### Checks Actually Run & Exact Results
+- Cross-document verification script run via `python3` → `Missing expected files: []`, `Broken local markdown links: []`, `Missing MCP tools: []`, `Missing centroids: []`, `Missing allergens: []`, `Missing injected IDs: []`, all parameter checks `True`. Workspace contains no M1 code and no extracted raw dataset files. `git status -s -b` shows `## No commits yet on main` with `1797832421911-twiggy_genie_v1.zip` untracked (no `.gitignore` yet).
+
+---
+
+## M0 — Stage 0.3: Eval Dataset Plan
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [evals/splits/twiggy_v1_split_manifest.json](../evals/splits/twiggy_v1_split_manifest.json) — frozen zero-leakage split manifest (`dev=14`, `validation=11`, `frozen_test=15`) referencing intent IDs only (no raw dataset text embedded)
+- [docs/eval-plan.md](eval-plan.md) — split strategy, scenario specification schema, independent suites (`SYN-01..10`, `ADV-01..08`, `RACE-01..05`), deterministic/rubric grading architecture, mandatory + `pass^k` metrics, reproducibility metadata, and `$5.00` proposed paid-eval cost gate
+
+### Acceptance Criteria
+
+- [x] Stratify all `40` supplied intents by template group with zero template leakage across `dev` (`14`), `validation` (`11`), and `frozen_test` (`15`).
+- [x] Keep `frozen_test` isolated from tuning; document contamination rule.
+- [x] Define scenario specification schema covering profile, initial state, injectable clock, availability mode, turns, expected predicates, forbidden effects, clarification, and confirmation expectations.
+- [x] Define independent synthetic (`SYN-01..10`), adversarial (`ADV-01..08`), and concurrency/expiry/recovery (`RACE-01..05`) suites closing audit gaps (`eggetarian`, `62` nonveg-with-egg dishes, executable `>₹2,000` flow, all 3 injection classes, duplicate names, overnight hours).
+- [x] Freeze deterministic grading, subjective-rubric separation, mandatory + extended metrics (including `pass^3`/`pass^5` vs `pass@k` distinction), and reproducibility metadata.
+- [x] Define cost budget gate (`$0` through M4; proposed `USD $5.00` cap for paid LLM evals pending user approval).
+- [x] No M1 implementation started, no packages installed, no paid LLM calls made.
+
+### Checks Actually Run & Exact Results
+- Manifest verification script (run via `python3`, read-only against `1797832421911-twiggy_genie_v1.zip`): confirmed exact coverage of IDs `1..40`, exact counts `dev=14 / validation=11 / frozen_test=15`, zero template overlap across splits, matching SHA-256 checksums, and all local markdown links resolving.
+
+### Unresolved Issues & Open Items (Gate M0 → M1)
+
+1. **Gate M0 approval:** Awaiting user confirmation to begin **M1 Stage 1.1 — Scaffold**.
+2. **Paid-eval budget gate:** Confirm/adjust proposed `USD $5.00` cap before M5/M7/M10 paid LLM calls.
+3. **Tooling prerequisite before M1:** `uv` is not installed and system Python is `3.14.11`. Install `uv` and provision Python `3.12` via `uv` before starting M1 Stage 1.1.
+4. **Public repo timing & `.gitignore`:** A `.git` directory exists on `main` with no commits and `1797832421911-twiggy_genie_v1.zip` untracked. Add `.gitignore` excluding raw dataset files and secrets in M1 Stage 1.1 before any commit/push.
+5. **External MCP human-consent trust boundary:** Documented honestly in `docs/policy-and-confirmation.md`.
+
+### Changed Decisions
+
+- None relative to Stage 0.2 ADRs.
+
+---
+
+## M1 — Stage 1.1: Scaffold, Migrations & Deterministic Seed
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- Repo hygiene & ops: [.gitignore](../.gitignore), [.env.example](../.env.example), [docker-compose.yml](../docker-compose.yml) (Postgres 16-alpine on host port `5439`), [scripts/docker-init-db.sql](../scripts/docker-init-db.sql), [.github/workflows/ci.yml](../.github/workflows/ci.yml), [Makefile](../Makefile)
+- Backend Python `3.12` project (`uv`-locked): [backend/.python-version](../backend/.python-version), [backend/pyproject.toml](../backend/pyproject.toml), [backend/uv.lock](../backend/uv.lock) (`46` packages locked on CPython `3.12.12`)
+- Core modules: [backend/app/config.py](../backend/app/config.py), [backend/app/clock.py](../backend/app/clock.py), [backend/app/db/base.py](../backend/app/db/base.py), [backend/app/db/session.py](../backend/app/db/session.py), [backend/app/db/models.py](../backend/app/db/models.py) (`15` tables), [backend/app/api/health.py](../backend/app/api/health.py), [backend/app/main.py](../backend/app/main.py), plus modular monolith package placeholders
+- Migrations & seed: [backend/alembic.ini](../backend/alembic.ini), [backend/migrations/env.py](../backend/migrations/env.py), [backend/migrations/versions/0001_initial_schema.py](../backend/migrations/versions/0001_initial_schema.py), [scripts/seed.py](../scripts/seed.py)
+- Tests: [backend/tests/conftest.py](../backend/tests/conftest.py), [backend/tests/test_health.py](../backend/tests/test_health.py), [backend/tests/test_schema_and_seed.py](../backend/tests/test_schema_and_seed.py)
+
+### Acceptance Criteria
+
+- [x] Repo structure, dependency lock (`backend/uv.lock`), `.env.example` (no secrets), `.gitignore`, Docker Postgres, CI workflow, lint/type/test commands, `/health` and `/ready` endpoints.
+- [x] PostgreSQL migration `0001_initial_schema` creates all 15 domain tables matching `ARCHITECTURE.md` Section 4 (integer paise, UTC `TIMESTAMPTZ`, original string IDs, no `UNIQUE(restaurant_id, name)` on `dishes`).
+- [x] Deterministic, idempotent `scripts/seed.py` verifies archive SHA-256 and zip path-safety, reads JSON without extracting raw files, and loads `120` restaurants / `3,000` dishes / `3,133` `dish_allergens` rows identically across repeated runs.
+- [x] Direct PostgreSQL constraint tests pass (one active cart/user, quantity bounds `1..50`, high-value `CONSUMED` requires `high_value_approved_at`, unique order per confirmation, Jain must be veg).
+- [x] `1797832421911-twiggy_genie_v1.zip` ignored by `.gitignore`; no git commits/pushes, no paid LLM calls, no M1 Stage 1.2 code started.
+
+### Checks Actually Run & Exact Results
+
+- `uv` location confirmed: `/home/hexa/.local/bin/uv` (`0.11.32`), CPython `3.12.12`.
+- `docker compose up -d --wait && docker compose ps` → `twiggy-postgres` (`postgres:16-alpine`) `healthy` on `5439->5432`.
+- `uv sync --python 3.12` → exit `0`, resolved `49` / installed `46` packages into `backend/.venv` and locked `backend/uv.lock`.
+- `alembic upgrade head` on `twiggy_genie` and `twiggy_genie_test` → exit `0` (`Running upgrade -> 0001_initial_schema`).
+- `scripts/seed.py` run 1 & run 2 on `twiggy_genie` → both exit `0`: `Seeded dataset_version=twiggy_genie_v1: restaurants=120, dishes=3000, dish_allergens=3133`.
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 18 source files`).
+- `uv run pytest -v` → exit `0` (`10 passed, 2 warnings in 1.66s` — 2 upstream deprecation warnings: Starlette `TestClient` `httpx2` notice, Alembic `path_separator` notice).
+- `git check-ignore -v 1797832421911-twiggy_genie_v1.zip` → `.gitignore:2:*.zip`.
+
+### Unresolved Issues & Open Items
+
+1. **Minor test warning notes:** Upstream `StarletteDeprecationWarning` (`httpx2`), Alembic `path_separator`, and PyJWT `InsecureKeyLengthWarning` on the intentional 12-byte `"wrong-secret"` negative test case.
+2. **Public repo timing:** `.git` exists on `main` with no commits yet; keep uncommitted until you instruct otherwise (raw zip is ignored by `.gitignore`).
+
+### Budget Status
+
+- **Approved paid-eval cap:** **`USD $10.00` total** (user approved and raised from `$5.00` to `$10.00` on 2026-12-24).
+- **Cumulative spend to date:** **`$0.00`**.
+
+---
+
+## M1 — Stage 1.2: Auth and Profile (Gate M1)
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- Errors & config: [backend/app/errors.py](../backend/app/errors.py), [backend/app/config.py](../backend/app/config.py) (`eval_token_rate_limit_per_minute=120`)
+- Normalization: [backend/app/profiles/normalization.py](../backend/app/profiles/normalization.py) (exact audited city centroids, 4 diets, 7 canonical allergens + synonyms, conservative `"nuts"` union, unsupported allergen capture)
+- Auth security & deps: [backend/app/auth/security.py](../backend/app/auth/security.py) (Argon2id + HS256 JWT with `iss`/`aud`/`exp` via injectable `Clock`), [backend/app/auth/rate_limit.py](../backend/app/auth/rate_limit.py), [backend/app/auth/dependencies.py](../backend/app/auth/dependencies.py) (`get_authenticated_principal`, `get_web_principal`, `get_mcp_principal`)
+- Services & routers: [backend/app/auth/service.py](../backend/app/auth/service.py), [backend/app/profiles/service.py](../backend/app/profiles/service.py), [backend/app/api/auth.py](../backend/app/api/auth.py), [backend/app/api/profile.py](../backend/app/api/profile.py), [backend/app/main.py](../backend/app/main.py)
+- Tests: [backend/tests/test_auth_and_profile.py](../backend/tests/test_auth_and_profile.py) (`9` new tests covering signup/login across all 4 diets, eval-token isolation/contract/scope/rate-limit, JWT negative & `FakeClock` expiry tests, allergen normalization, profile update confirmation invalidation, cross-user isolation, and no-secret audit events)
+
+### Acceptance Criteria
+
+- [x] Signup/login with Argon2id hashing and signed expiring JWTs validating `iss`, `aud`, `exp`, signature, and `sub`.
+- [x] `POST /api/eval/token` accepts `{"diet","allergens","city","budget"}`, creates a **fresh isolated synthetic user** per call, returns `{"token":"..."}`, validates inputs, and rate-limits (`429 RATE_LIMITED` + `Retry-After`).
+- [x] Authenticated `GET /api/profile` works for web & eval tokens; `PATCH /api/profile` requires web scope (`403 FORBIDDEN` for eval/MCP tokens so agents cannot mutate persistent diet/allergen profile).
+- [x] Profile updates bump `profile_version` and invalidate only the owner's `PREVIEWED` / `HIGH_VALUE_APPROVED` confirmations.
+- [x] Zero raw tokens or password hashes stored in `audit_events`.
+- [x] No M2 code, no git commits/pushes, no deployments, and `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 27 source files`).
+- `uv run pytest -v` → exit `0` (`19 passed, 3 warnings in 3.57s`).
+
+### Next Stage
+
+- **M2 Stage 2.1 — Catalogue Filters and ETA** (completed below).
+
+---
+
+## M2 — Stage 2.1: Catalogue Filters and ETA
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/app/catalogue/geo.py](../backend/app/catalogue/geo.py) — Haversine distance, `25.0 km/h` `ceil` travel time, `max(prep_minutes)` basket prep, exact integer-paise basket pricing (`₹0` fees/taxes in v1), `Asia/Kolkata` `open_hours` parser (handles overnight `18:00-02:00`), `challenge`/`schedule` availability helper
+- [backend/app/catalogue/eligibility.py](../backend/app/catalogue/eligibility.py) — strictness-preserving `effective_diet`, profile+request allergen union, `UNKNOWN_ALLERGEN_POLICY_BLOCK`/`DIET_CONFLICT`/`ALLERGEN_CONFLICT` reason codes, empty-allergen disclaimer
+- [backend/app/catalogue/service.py](../backend/app/catalogue/service.py) — SQL-first `search_restaurants` and `get_menu` (stable sorting & bounded pagination, duplicate-name notice, untrusted `restaurants.description` omitted from all responses)
+- [backend/app/api/catalogue.py](../backend/app/api/catalogue.py), [backend/app/main.py](../backend/app/main.py) — authenticated `GET /api/restaurants` and `GET /api/restaurants/{restaurant_id}/menu`
+- [backend/tests/test_catalogue_filters_and_eta.py](../backend/tests/test_catalogue_filters_and_eta.py) (`6` new unit + PostgreSQL integration tests)
+
+### Acceptance Criteria
+
+- [x] SQL predicates applied before sorting/pagination: city, open/available, diet, allergens, price, cuisine, rating, spice (`0..5`), lexical query; ETA filtered via Haversine + audited city centroid at `25.0 km/h`.
+- [x] `challenge` (`is_open`) and injectable `Asia/Kolkata` `schedule` (including overnight `18:00-02:00`) modes verified with `FakeClock`.
+- [x] Basket prep (`max(prep_minutes)`) and exact integer-paise pricing helpers verified.
+- [x] Closed restaurants (`R013`) excluded by default and flagged `accepts_orders=False` when `include_closed=True`.
+- [x] Unsupported allergens (`"sesame"`) and unknown dish allergen metadata (`allergens_metadata_known=False`) blocked conservatively via `UNKNOWN_ALLERGEN_POLICY_BLOCK`.
+- [x] `restaurants.description` omitted from search and menu responses (verified on injected `R007`).
+- [x] Duplicate dish names (`R001` `D0003`/`D0004` `'Rava Upma'`) preserved with `duplicate_name_notice=True`.
+- [x] Stable, non-overlapping pagination verified; no Stage 2.2/M3 code, no git commits, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 31 source files`).
+- `uv run pytest -v` → exit `0` (`25 passed, 3 warnings in 4.70s` — same 3 benign upstream notices).
+
+### Next Stage
+
+- **M2 Stage 2.2 — Ranking and Conflict Explanation** (completed below).
+
+---
+
+## M2 — Stage 2.2: Ranking and Conflict Explanation (Gate M2)
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/app/catalogue/ranking.py](../backend/app/catalogue/ranking.py) — deterministic bounded `[0, 1]` multi-factor relevance scoring (rating `0.30`, lexical/cuisine `0.25`, ETA `0.20`, affordability `0.15`, spice `0.10`) with grounded reason codes (`EXACT_QUERY_MATCH`, `QUERY_MATCH`, `CUISINE_MATCH`, `HIGH_RATING`, `FAST_ETA`, `UNDER_BUDGET`, `SPICE_MATCH`)
+- [backend/app/catalogue/conflicts.py](../backend/app/catalogue/conflicts.py) — zero-match constraint-breakdown counts and leave-one-out counterfactual hints (`RELAX_PRICE_CAP`, `RELAX_ETA_CAP`, `RELAX_SPICE_PREFERENCE`, `RELAX_MIN_RATING`, `RELAX_CUISINE`, `RELAX_QUERY`), strictly preserving city, effective diet, excluded allergens, metadata safety, and open status
+- Updated [backend/app/catalogue/service.py](../backend/app/catalogue/service.py), [backend/app/api/catalogue.py](../backend/app/api/catalogue.py) (default `sort_by="relevance"`, `relevance_score`, `recommendation_reasons`, `conflict_summary` on empty matches)
+- [backend/tests/test_catalogue_ranking_and_conflicts.py](../backend/tests/test_catalogue_ranking_and_conflicts.py) (`4` new tests covering relevance determinism, Intent #10 Hyderabad soy-free Chinese, tight price/ETA caps, Intent #5 Pune paneer biryani, and unsupported-allergen non-relaxation)
+
+### Acceptance Criteria
+
+- [x] Deterministic SQL-first relevance ranking with grounded reason codes and tie-breaking by `(-relevance_score, -rating, estimated_eta_minutes, restaurant_id)`.
+- [x] Zero-match responses report `conflict_summary` with constraint counts and negotiable-only counterfactual alternatives; `requires_user_confirmation_to_relax=True`; never auto-relaxes.
+- [x] Hard constraints (diet, excluded allergens, unsupported allergens, unknown metadata, open status) are never relaxed in counterfactuals.
+- [x] `restaurants.description` omitted from search results, menus, and counterfactual sample dishes.
+- [x] Query latency measured directly on seeded PostgreSQL (`twiggy_genie`, local Docker Postgres 16).
+- [x] No M3 code, no git commits, no deployments, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 33 source files`).
+- `uv run pytest -v` → exit `0` (`29 passed, 3 warnings in 5.46s` — same 3 benign upstream notices).
+- **Measured query latency** (`twiggy_genie`, 1 warmup + `n=20` iterations each):
+  - `search_restaurants` (Intent #1 BLR multi-constraint): `mean=3.00ms, p50=2.86ms, p95=4.37ms`
+  - `get_menu` (`R001`, 25 dishes): `mean=1.89ms, p50=1.81ms, p95=2.44ms`
+  - `search_restaurants` zero-match + `conflict_summary` (Intent #10 HYD): `mean=8.93ms, p50=7.80ms, p95=9.58ms`
+
+### Next Stage
+
+- **M3 Stage 3.1 — Cart and Domain Policy** (atomic add/update/remove/replace/clear with single-restaurant invariant, central policy engine enforcing diet/allergens/unsupported-allergen/budget/ETA/availability, cart version bumping & confirmation invalidation, idempotency keys, optimistic concurrency/row locking, and unit + Postgres integration tests).

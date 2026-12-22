@@ -1,0 +1,38 @@
+"""Application settings loaded from environment variables."""
+
+from __future__ import annotations
+
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    database_url: str = "postgresql+psycopg://twiggy:twiggy@localhost:5439/twiggy_genie"
+    database_url_test: str = "postgresql+psycopg://twiggy:twiggy@localhost:5439/twiggy_genie_test"
+
+    jwt_secret_key: SecretStr = SecretStr("local-dev-only-change-me")
+    jwt_issuer: str = "twiggy-genie"
+    jwt_eval_ttl_seconds: int = 3600
+    jwt_web_ttl_seconds: int = 86400
+    eval_token_rate_limit_per_minute: int = 120
+
+    availability_mode: Literal["challenge", "schedule"] = "challenge"
+
+    dataset_archive_path: str = "./1797832421911-twiggy_genie_v1.zip"
+    dataset_archive_sha256: str = (
+        "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"
+    )
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    return Settings()
