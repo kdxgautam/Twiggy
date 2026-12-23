@@ -6,6 +6,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from starlette.datastructures import URLPath
+from starlette.routing import BaseRoute, Match
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from app.api.auth import router as auth_router
 from app.api.cart import router as cart_router
@@ -19,19 +22,52 @@ from app.clock import Clock, SystemClock
 from app.config import Settings, get_settings
 from app.db.session import get_engine, make_session_factory
 from app.errors import register_error_handlers
+from app.mcp.auth_middleware import MCPAuthMiddleware
+from app.mcp.server import create_mcp_server
+
+
+class _ExactPathASGIRoute(BaseRoute):
+    def __init__(self, paths: frozenset[str], app: ASGIApp) -> None:
+        self.paths = paths
+        self.app = app
+
+    def matches(self, scope: Scope) -> tuple[Match, Scope]:
+        if scope["type"] == "http" and scope.get("path") in self.paths:
+            return Match.FULL, {}
+        return Match.NONE, {}
+
+    def url_path_for(self, name: str, /, **path_params: object) -> URLPath:
+        raise NotImplementedError
+
+    async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        await self.app(scope, receive, send)
 
 
 def create_app(settings: Settings | None = None, clock: Clock | None = None) -> FastAPI:
     cfg = settings or get_settings()
+    clk = clock or SystemClock()
     engine = get_engine(cfg.database_url)
     session_factory = make_session_factory(engine)
+    mcp_server = create_mcp_server(
+        settings=cfg,
+        clock=clk,
+        session_factory=session_factory,
+    )
+    mcp_raw_app = mcp_server.streamable_http_app()
+    mcp_authed_app = MCPAuthMiddleware(
+        mcp_raw_app,
+        settings=cfg,
+        clock=clk,
+        session_factory=session_factory,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-        try:
-            yield
-        finally:
-            engine.dispose()
+        async with mcp_server.session_manager.run():
+            try:
+                yield
+            finally:
+                engine.dispose()
 
     app = FastAPI(
         title="Twiggy Genie API",
@@ -39,9 +75,10 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None) -> 
         lifespan=lifespan,
     )
     app.state.settings = cfg
-    app.state.clock = clock or SystemClock()
+    app.state.clock = clk
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.mcp_server = mcp_server
     app.state.eval_rate_limiter = SlidingWindowRateLimiter(
         max_requests=cfg.eval_token_rate_limit_per_minute,
         window_seconds=60,
@@ -55,6 +92,10 @@ def create_app(settings: Settings | None = None, clock: Clock | None = None) -> 
     app.include_router(cart_router)
     app.include_router(checkout_router)
     app.include_router(orders_router)
+    # Register /mcp and /mcp/ directly with zero trailing-slash 307 redirect.
+    app.router.routes.append(
+        _ExactPathASGIRoute(frozenset({"/mcp", "/mcp/"}), mcp_authed_app)
+    )
     return app
 
 

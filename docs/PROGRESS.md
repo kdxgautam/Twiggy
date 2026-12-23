@@ -20,8 +20,10 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M3** | 3.2 — Checkout & confirmation | **DONE** | 256-bit `confirmation_id`, 5-min TTL, `cart_hash`, 2-stage `>₹2,000`, atomic `place_order`, 37 tests green |
 | **M3** | 3.3 — Orders & simulator | **DONE** | Restart-safe lifecycle simulator, `list`/`track`/idempotent `cancel`, race tests, 42 tests green |
 | **Gate M3** | Cart, Policy, Checkout & Orders | **COMPLETE** | All M3 invariants verified on live PostgreSQL |
-| **M4** | 4.1 — MCP server / 4.2 — Integration proof | PENDING | Next stage |
-| **M5** | 5.1 — Baseline / 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | |
+| **M4** | 4.1 — MCP server | **DONE** | Official `mcp==1.30.0` Streamable HTTP at `/mcp` (no 307), Bearer auth, 14 tools, 45 tests green |
+| **M4** | 4.2 — Integration proof | **DONE** | Live TCP `uvicorn` + official `mcp==1.30.0` client proof, `README.md`, 46 tests green |
+| **Gate M4** | Remote MCP Server | **COMPLETE** | All M4 criteria verified over real Streamable HTTP transport |
+| **M5** | 5.1 — Baseline / 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | Next stage |
 | **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
@@ -346,4 +348,67 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M4 Stage 4.1 — Remote MCP Server (`/mcp`)** (install official Python `mcp` SDK via `uv`, mount Streamable HTTP at `/mcp` with per-request Bearer auth, register all 8 mandatory + 6 extended typed tools routed through the same shared domain services, accurate annotations, structured error payloads, omitting `restaurants.description`).
+- **M4 Stage 4.1 — Remote MCP Server (`/mcp`)** (completed below).
+
+---
+
+## M4 — Stage 4.1: Remote MCP Server Implementation
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- Dependency lock: [backend/pyproject.toml](../backend/pyproject.toml), [backend/uv.lock](../backend/uv.lock) (`mcp==1.30.0` installed cleanly via `uv`)
+- [backend/app/mcp/context.py](../backend/app/mcp/context.py) — per-request `ContextVar[Principal | None]` identity propagation (never trusts session ID or tool args)
+- [backend/app/mcp/auth_middleware.py](../backend/app/mcp/auth_middleware.py) — ASGI Bearer JWT guard (`aud=twiggy-mcp`, `scope=mcp:trade`, DB user lookup), `262144`-byte max body limit (`413`), path rewrite to `/` with no `307` redirect
+- [backend/app/mcp/server.py](../backend/app/mcp/server.py) — `FastMCP` (`stateless_http=True`, `json_response=True`) registering all **8 mandatory + 6 extended tools** directly against shared domain services with accurate `ToolAnnotations`, `structuredContent` + JSON text mirror, structured `isError=True` envelopes, zero `user_id` parameters, and no `restaurants.description`
+- [backend/app/main.py](../backend/app/main.py) — `session_manager.run()` wired in lifespan; `_ExactPathASGIRoute` mounts `/mcp` and `/mcp/` directly without Starlette `Mount`'s `307` trailing-slash redirect
+- [backend/tests/test_mcp_server.py](../backend/tests/test_mcp_server.py) (`3` integration test suites covering auth/no-redirect, `tools/list` schemas & annotations, full end-to-end flow, `>₹2,000` second approval, and policy errors over `/mcp`)
+
+### Acceptance Criteria
+
+- [x] Official Python MCP SDK (`mcp==1.30.0`), stateless Streamable HTTP at exact `/mcp` (verified `200`, zero `307` redirect).
+- [x] Every request authenticated via Bearer JWT (`aud="twiggy-mcp"`, `scope="mcp:trade"`); `401` on missing/invalid/expired tokens; `262144`-byte request body cap.
+- [x] All 8 mandatory (`search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`) and 6 extended (`update_cart_item`, `remove_from_cart`, `replace_cart_item`, `clear_cart`, `get_profile`, `approve_high_value_order`) tools registered, typed, annotated, and routed through shared domain services.
+- [x] Zero tools expose `user_id`; untrusted `restaurants.description` omitted from MCP tool outputs.
+- [x] Structured `isError=True` payloads preserve typed error codes (`ALLERGEN_CONFLICT`, `DIET_CONFLICT`, `RESTAURANT_CLOSED`, `HIGH_VALUE_APPROVAL_REQUIRED`).
+- [x] No Stage 4.2/M5 code, no git push, no deployments, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv sync --python 3.12` → exit `0` (`mcp==1.30.0` installed).
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 45 source files`).
+- `uv run pytest -v` → exit `0` (`45 passed, 3 warnings in 11.50s` — same 3 benign upstream notices).
+  - Note: first test run caught Starlette `Mount("/mcp")` returning `307 Temporary Redirect`; replaced with `_ExactPathASGIRoute` so `POST /mcp` returns `200`/`401` directly.
+
+### Next Stage
+
+- **M4 Stage 4.2 — MCP Integration Proof** (completed below).
+
+---
+
+## M4 — Stage 4.2: MCP Integration Proof (Gate M4)
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/tests/test_mcp_http_integration.py](../backend/tests/test_mcp_http_integration.py) — live TCP `uvicorn` server + official `mcp==1.30.0` `streamable_http_client` + `ClientSession` end-to-end integration test
+- [README.md](../README.md) — local setup, exact `POST /api/eval/token` `curl` example, `/mcp` Streamable HTTP endpoint & auth docs, tested Python `mcp==1.30.0` client snippet, MCP Inspector config note (explicitly marking third-party GUI clients untested), and tool catalog
+
+### Acceptance Criteria
+
+- [x] Full contract exercised over real TCP HTTP MCP client (`POST /api/eval/token` → `initialize` → `list_tools` → `search_restaurants` → `get_menu` → `add_to_cart` → `view_cart` → `preview_order` → `place_order` → `track_order` → `cancel_order`).
+- [x] Missing/invalid tokens rejected with HTTP `401` (`UNAUTHENTICATED`) and zero `307` redirect over live TCP.
+- [x] Cross-user isolation verified over real HTTP `/mcp` (hijacked `confirmation_id` → `CONFIRMATION_INVALID`; other user's `order_id` → `NOT_FOUND`).
+- [x] Concurrent 5-call `place_order` race over real HTTP creates strictly `1` order and returns `4` `CONFIRMATION_CONSUMED`; idempotent replay returns identical `order_id`.
+- [x] Direct policy protections (`ALLERGEN_CONFLICT`, `RESTAURANT_CLOSED`, `HIGH_VALUE_APPROVAL_REQUIRED`) hold when agent is bypassed.
+- [x] `README.md` documents exact endpoint, `curl` token request, schemas/tools, and verified vs untested client status.
+- [x] No M5 code, no git push, no deployments, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 45 source files`).
+- `uv run pytest -v` → exit `0` (`46 passed, 3 warnings in 14.30s` — same 3 benign upstream notices).
+
+### Next Stage
+
+- **M5 Stage 5.1 — Genie Agent Baseline** (configurable Gemini Flash model adapter, structured intent schema, simple tool-calling baseline using the same MCP tools and policy enforcement, evaluated on `dev` split within the approved `$10.00` total cap).
