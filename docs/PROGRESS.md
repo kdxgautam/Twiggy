@@ -16,8 +16,11 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M2** | 2.1 — Filters & ETA | **DONE** | SQL-first filters, Haversine `25 km/h`, `challenge`/`schedule` modes, safe menus, 25 tests green |
 | **M2** | 2.2 — Ranking & conflict | **DONE** | Multi-factor SQL-first relevance ranking, safe zero-match counterfactuals, 29 tests green, sub-10ms p95 local Postgres |
 | **Gate M2** | Catalogue Discovery & Search | **COMPLETE** | All M2 acceptance criteria verified with measured latency |
-| **M3** | 3.1 — Cart / 3.2 — Checkout / 3.3 — Orders | PENDING | Next stage |
-| **M4** | 4.1 — MCP server / 4.2 — Integration proof | PENDING | |
+| **M3** | 3.1 — Cart & domain policy | **DONE** | Central policy engine, atomic cart CRUD, idempotency, row locking, 33 tests green |
+| **M3** | 3.2 — Checkout & confirmation | **DONE** | 256-bit `confirmation_id`, 5-min TTL, `cart_hash`, 2-stage `>₹2,000`, atomic `place_order`, 37 tests green |
+| **M3** | 3.3 — Orders & simulator | **DONE** | Restart-safe lifecycle simulator, `list`/`track`/idempotent `cancel`, race tests, 42 tests green |
+| **Gate M3** | Cart, Policy, Checkout & Orders | **COMPLETE** | All M3 invariants verified on live PostgreSQL |
+| **M4** | 4.1 — MCP server / 4.2 — Integration proof | PENDING | Next stage |
 | **M5** | 5.1 — Baseline / 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | |
 | **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
@@ -251,4 +254,96 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M3 Stage 3.1 — Cart and Domain Policy** (atomic add/update/remove/replace/clear with single-restaurant invariant, central policy engine enforcing diet/allergens/unsupported-allergen/budget/ETA/availability, cart version bumping & confirmation invalidation, idempotency keys, optimistic concurrency/row locking, and unit + Postgres integration tests).
+- **M3 Stage 3.1 — Cart and Domain Policy** (completed below).
+
+---
+
+## M3 — Stage 3.1: Cart and Domain Policy
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/app/commerce/policy.py](../backend/app/commerce/policy.py) — central domain policy engine (`evaluate_basket_policy`) enforcing quantity bounds (`1..50`, max `25` distinct / `100` total items), single-restaurant invariant, availability (`challenge`/`schedule`), diet & allergen eligibility, unsupported/unknown-metadata blocking, live DB pricing, Haversine ETA, hard `explicit_max_total_paise` vs soft `profile.default_budget_paise` override, and `>₹2,000` (`200_000` paise) high-value flag
+- [backend/app/commerce/idempotency.py](../backend/app/commerce/idempotency.py) — canonical SHA-256 request hashing, per-user idempotency replay & `IDEMPOTENCY_CONFLICT` enforcement
+- [backend/app/commerce/cart_service.py](../backend/app/commerce/cart_service.py) — row-locked atomic `view_cart`, `add_to_cart`, `update_cart_item`, `remove_from_cart`, `replace_cart_item`, and `clear_cart` with optimistic `expected_cart_version` checks, full-basket pre-mutation validation, and active confirmation invalidation
+- [backend/app/api/cart.py](../backend/app/api/cart.py), [backend/app/main.py](../backend/app/main.py) — authenticated `/api/cart*` REST endpoints
+- [backend/tests/test_cart_and_policy.py](../backend/tests/test_cart_and_policy.py) (`4` comprehensive PostgreSQL integration test suites covering CRUD/versioning, all hard policy rejections with zero partial mutations, budget tiers + `>₹2,000` flag + `schedule` mode overnight closure, idempotency, confirmation invalidation, profile-tightening revalidation, and cross-user isolation)
+
+### Acceptance Criteria
+
+- [x] Shared central policy engine validates entire resulting basket atomically before committing; zero partial cart mutation on failure and unchanged `cart_version`.
+- [x] Single-restaurant cart enforced (`RESTAURANT_MISMATCH` unless explicit `replace_cart=true` / `replace_restaurant=true`).
+- [x] Quantity bounds enforced (`1..50`); absolute update semantics; never negative-add to remove.
+- [x] Soft `profile.default_budget_paise` override requires `budget_override_authorized=true` and never mutates saved profile; hard `explicit_max_total_paise` cannot be overridden; `>₹2,000` flagged for Stage 3.2 second approval.
+- [x] Optimistic `expected_cart_version` returns `409 CART_VERSION_CONFLICT` (`retryable=True`); cart mutations invalidate active `PREVIEWED`/`HIGH_VALUE_APPROVED` confirmations.
+- [x] Idempotency keys replay cleanly and reject payload mismatches (`409 IDEMPOTENCY_CONFLICT`).
+- [x] No Stage 3.2/3.3 code, no git push, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `docker compose ps` → `twiggy-postgres` (`postgres:16-alpine`) `healthy` on `5439->5432`.
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 37 source files`).
+- `uv run pytest -v` → exit `0` (`33 passed, 3 warnings in 6.76s` — same 3 benign upstream notices).
+
+### Next Stage
+
+- **M3 Stage 3.2 — Checkout and Confirmation** (completed below).
+
+---
+
+## M3 — Stage 3.2: Checkout and Confirmation
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/app/commerce/checkout_service.py](../backend/app/commerce/checkout_service.py) — `preview_order` (`conf_` + 256-bit opaque token stored hashed as SHA-256, `300s` TTL, canonical `cart_hash`), `approve_high_value_order` (exact paisa match, `PREVIEWED → HIGH_VALUE_APPROVED`), atomic `place_order` (deterministic lock order `confirmation → cart → profile`, live policy & hash revalidation, `CONSUMED` + `Order` + `OrderItem` snapshots + `OrderEvent(PLACED)` + `Cart(CONVERTED)` + `AuditEvent` without raw token)
+- [backend/app/api/checkout.py](../backend/app/api/checkout.py), [backend/app/main.py](../backend/app/main.py) — authenticated `POST /api/checkout/preview`, `POST /api/checkout/approve-high-value`, `POST /api/orders`
+- [backend/tests/test_checkout_and_confirmation.py](../backend/tests/test_checkout_and_confirmation.py) (`4` PostgreSQL integration tests including real 5-worker parallel `ThreadPoolExecutor` `place_order` race test)
+
+### Acceptance Criteria
+
+- [x] Normal checkout (`<= ₹2,000`) consumes confirmation once, converts cart, snapshots items/address/restrictions, creates initial `PLACED` event, and replays identically under matching `idempotency_key`.
+- [x] High-value (`> ₹2,000`) requires `approve_high_value_order` with exact paisa match; direct `place_order` and double `preview_order` both fail with `HIGH_VALUE_APPROVAL_REQUIRED`.
+- [x] Expired (`+301s` via `FakeClock`, zero `sleep`), cart-edited, profile-edited, wrong-user, closed-after-preview, and price-changed-after-preview confirmations all fail closed with zero orders.
+- [x] 5 concurrent `place_order` calls create strictly `1` order and return `4` `CONFIRMATION_CONSUMED`.
+- [x] Zero raw `confirmation_id` tokens stored in DB or `audit_events`.
+- [x] No Stage 3.3 code, no git push, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 39 source files`).
+- `uv run pytest -v` → exit `0` (`37 passed, 3 warnings in 8.42s` — same 3 benign upstream notices).
+
+### Next Stage
+
+- **M3 Stage 3.3 — Orders and Lifecycle Simulator** (completed below).
+
+---
+
+## M3 — Stage 3.3: Orders and Lifecycle Simulator (Gate M3)
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- [backend/app/simulator/lifecycle.py](../backend/app/simulator/lifecycle.py) — stateless, restart-safe forward-only `PLACED → ACCEPTED (+30s) → PREPARING (+90s) → OUT_FOR_DELIVERY (max(120s, prep)) → DELIVERED (max(180s, ofd+60s, eta))` reconciliation with injectable UTC `Clock`, persisting monotonic `OrderEvent` and `AuditEvent` rows
+- [backend/app/commerce/order_service.py](../backend/app/commerce/order_service.py) — row-locked `list_orders`, `track_order`, and idempotent `cancel_order` (reconciles due transitions before checking cancellability; allowed only in `PLACED`/`ACCEPTED`)
+- [backend/app/api/orders.py](../backend/app/api/orders.py), [backend/app/main.py](../backend/app/main.py) — authenticated `GET /api/orders`, `GET /api/orders/{order_id}`, `POST /api/orders/{order_id}/cancel`
+- [backend/tests/test_orders_and_simulator.py](../backend/tests/test_orders_and_simulator.py) (`5` PostgreSQL tests covering step-by-step lifecycle, single-jump restart-safe reconciliation, cancel idempotency + terminal protection, cancel in `ACCEPTED`, cross-user isolation, 5-worker concurrent `cancel_order`, and concurrent `track_order` vs `cancel_order` at `PREPARING`)
+
+### Acceptance Criteria
+
+- [x] Forward-only lifecycle persists timestamps, snapshots, monotonic event sequences, and audit events with zero in-memory timers.
+- [x] Single-jump restart/scale-to-zero reconciliation replays all missed transitions cleanly (`1..5`).
+- [x] Cancellation allowed strictly before `PREPARING` (`PLACED`/`ACCEPTED`); idempotent on repeated calls; returns `409 ORDER_NOT_CANCELLABLE` at/after `PREPARING`.
+- [x] Cross-user `track_order`/`cancel_order` return `404 NOT_FOUND`; `list_orders` scoped strictly to owner.
+- [x] Concurrent `cancel_order` and cancel-vs-`PREPARING` race tests pass cleanly with zero sequence corruption.
+- [x] No M4 code, no git push, no deployments, `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 42 source files`).
+- `uv run pytest -v` → exit `0` (`42 passed, 3 warnings in 10.07s` — same 3 benign upstream notices; first run exposed that our `FakeClock.advance(3600)`/`7200` correctly expired the `3600s` eval JWT, fixed in test fixture via `jwt_eval_ttl_seconds=86400`).
+
+### Next Stage
+
+- **M4 Stage 4.1 — Remote MCP Server (`/mcp`)** (install official Python `mcp` SDK via `uv`, mount Streamable HTTP at `/mcp` with per-request Bearer auth, register all 8 mandatory + 6 extended typed tools routed through the same shared domain services, accurate annotations, structured error payloads, omitting `restaurants.description`).
