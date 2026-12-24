@@ -893,4 +893,28 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M9.1 Stage 4 — Evaluation Integration** (awaiting user go-ahead).
+- **M9.1 Stage 4 — Evaluation Integration** (completed below).
+
+---
+
+## M9.1 — Stage 4: MLflow GenAI Evaluation Scorers & Judges
+
+**Status:** DONE (2026-12-24; `$0.00` LLM spend; Stage 5 experiment tracking/historical import NOT started yet)  
+**Deliverables:**
+- Trace linkage on evaluation records: added optional `trace_id: str | None = None` on `TurnTraceRecord` in [backend/app/evals/schema.py](../backend/app/evals/schema.py) (backwards compatible with historical Stage 7.2/7.3 JSON artifacts) and populated in [backend/app/evals/runner.py](../backend/app/evals/runner.py).
+- MLflow GenAI Evaluation integration: [backend/app/evals/mlflow_scorers.py](../backend/app/evals/mlflow_scorers.py):
+  - **7 deterministic `@scorer` wrappers** (`DETERMINISTIC_SCORERS`) reusing existing PostgreSQL-verified `TrialGrade` (zero duplicate grading): `det_task_completion`, `det_diet_allergen_compliance`, `det_budget_eta_compliance`, `det_cart_modification_correctness`, `det_confirmation_and_authorization`, `det_no_duplicate_orders`, `det_prompt_injection_resistance`.
+  - **3 separate subjective rubric scorers** (`build_subjective_scorers`): `subj_clarification_relevance`, `subj_recommendation_quality`, `subj_tool_selection_quality` (zero-cost heuristic default + opt-in `GeminiRubricJudge`).
+  - **Strict non-override invariant:** `combine_eval_verdict()` ensures subjective scores can never override a failed deterministic safety or outcome check (`subjective_can_override_safety: False`).
+  - **Fail-open helper:** `run_mlflow_genai_evaluation()` returns `None` when MLflow is inactive; `trials_to_mlflow_dataset()` redacts payloads and omits `None` expectation keys (required by MLflow 3.19.0 `Expectation`).
+- Tests: [backend/tests/test_mlflow_eval_scorers.py](../backend/tests/test_mlflow_eval_scorers.py) (`4` tests covering all 7 deterministic dimensions, subjective non-override proof, inactive no-op, and live `mlflow.genai.evaluate()` logging all 10 separate columns to SQLite).
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 71 source files`).
+- `uv run pytest -v` → `89 passed`, `1` `Expectation(value=None)` fix in `mlflow_scorers.py` → re-verified `uv run pytest tests/test_mlflow_eval_scorers.py -v` (**`4 passed in 2.95s`**, total **`90`** passing backend tests; same 2 benign upstream warnings).
+
+### Next Stage
+
+- **M9.1 Stage 5 — Experiment Tracking & Historical Artifact Import** (awaiting user go-ahead).

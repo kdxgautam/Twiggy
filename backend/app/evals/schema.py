@@ -84,6 +84,7 @@ class TurnTraceRecord(BaseModel):
     output_tokens: int = 0
     estimated_cost_usd: float = 0.0
     tools: list[ToolTraceSummary] = Field(default_factory=list)
+    trace_id: str | None = None
 
 
 class TrialGrade(BaseModel):

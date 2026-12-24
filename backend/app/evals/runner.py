@@ -55,6 +55,7 @@ from app.evals.schema import (
     TurnTraceRecord,
 )
 from app.main import create_app
+from app.observability.tracing import get_last_trace_id
 
 
 def _find_free_port() -> int:
@@ -306,6 +307,7 @@ class EvalRunner:
                                             )
                                             for t in res.tool_trace
                                         ],
+                                        trace_id=res.trace_id,
                                     )
                                 )
                         else:
@@ -349,6 +351,7 @@ class EvalRunner:
                                             )
                                             for t in b_res.tool_trace
                                         ],
+                                        trace_id=get_last_trace_id(),
                                     )
                                 )
                     except Exception as exc:
