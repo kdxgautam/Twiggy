@@ -54,6 +54,12 @@ class Settings(BaseSettings):
     gnani_tts_language: str = "auto"
     voice_min_confidence: float = 0.75
 
+    # Optional M9.1 self-hosted MLflow observability & evaluation tracking (fail-open)
+    mlflow_enabled: bool = False
+    mlflow_tracking_uri: str = "http://127.0.0.1:5000"
+    mlflow_experiment_name: str = "twiggy-genie"
+    mlflow_connect_timeout_seconds: float = 1.5
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

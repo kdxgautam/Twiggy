@@ -34,6 +34,7 @@ from app.db.session import get_engine, make_session_factory
 from app.errors import register_error_handlers
 from app.mcp.auth_middleware import MCPAuthMiddleware
 from app.mcp.server import create_mcp_server
+from app.observability.mlflow_setup import configure_mlflow
 
 
 class _ExactPathASGIRoute(BaseRoute):
@@ -112,6 +113,7 @@ def create_app(
         await checkpointer.setup()
         app_instance.state.checkpoint_pool = pool
         app_instance.state.genie_checkpointer = checkpointer
+        app_instance.state.mlflow_active = configure_mlflow(cfg)
         app_instance.state.genie_workflow = GenieWorkflow(
             mcp_bridge=mcp_bridge,
             model_adapter=adapter,

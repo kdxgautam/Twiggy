@@ -27,6 +27,13 @@ dist/
 evals/results/
 *.log
 
+# Local self-hosted MLflow tracking store (M9.1)
+mlruns/
+mlartifacts/
+mlflow.db
+mlflow.db-shm
+mlflow.db-wal
+
 # OS / Editor
 .DS_Store
 .vscode/

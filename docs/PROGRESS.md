@@ -843,3 +843,29 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 ### Remaining User-Authorized Steps (Optional)
 - Create/push public GitHub repository after brief unlock.
 - Provision Neon Postgres + Google Cloud Run services & secrets in Secret Manager, run migrations once on direct URL, and smoke-test live HTTPS `/mcp`, web UI, and voice call with real microphone.
+
+---
+
+## M9.1 — Stage 1 & Stage 2: Audit & Optional Self-Hosted MLflow Setup
+
+**Status:** Stage 1 & Stage 2 DONE (2026-12-24; `$0.00` LLM spend; Stage 3 tracing NOT started yet)  
+**Deliverables:**
+- **Stage 1 Audit:** mapped existing reusable components (`GenieWorkflow`, `BaselineAgent`, `GeminiModelAdapter`, `MCPToolBridge`/`HttpMCPToolBridge`, `evaluate_basket_policy`, `EvalRunner`/`grade_trial`/`compute_eval_summary`, historical Stage 5.3/7.2/7.3 reports) and identified gaps (hierarchical cross-service spans, HTTP `/mcp` trace propagation, per-tool/per-LLM durations, centralized PII/secret redactor, MLflow GenAI custom scorers & subjective LLM judges).
+- **Stage 2 Setup:**
+  - Pinned **`mlflow==3.19.0`** (`mlflow-tracing==3.19.0`, `mlflow-skinny==3.19.0`) in [backend/pyproject.toml](../backend/pyproject.toml) / [backend/uv.lock](../backend/uv.lock) with zero dependency conflicts against `opentelemetry-api==1.45.3`, `langgraph`, `mcp`, and `livekit-agents`.
+  - Added environment-driven optional settings (`mlflow_enabled=False`, `mlflow_tracking_uri="http://127.0.0.1:5000"`, `mlflow_experiment_name="twiggy-genie"`, `mlflow_connect_timeout_seconds=1.5`) in [backend/app/config.py](../backend/app/config.py) and [.env.example](../.env.example).
+  - Created fail-open initializer [backend/app/observability/mlflow_setup.py](../backend/app/observability/mlflow_setup.py) (`configure_mlflow`, `is_mlflow_active`, `reset_mlflow_state`) and wired into [backend/app/main.py](../backend/app/main.py) lifespan (disabled by default; fails open cleanly if tracking server is unreachable or errors).
+  - Added `mlflow-up` target in [Makefile](../Makefile) (self-hosted SQLite backend store + local artifact root; no DeepEval, LangSmith, or paid services).
+  - Excluded `mlruns/`, `mlartifacts/`, and `mlflow.db*` in [.gitignore](../.gitignore) and [.dockerignore](../.dockerignore).
+  - Added [backend/tests/test_mlflow_setup.py](../backend/tests/test_mlflow_setup.py) (`3` tests: disabled no-op, unreachable server fail-open with `/health` 200, local sqlite tracking activation).
+
+### Checks Actually Run & Exact Results
+
+- `mlflow server` smoke test (temp sqlite DB + ephemeral port) → **`MLFLOW_SERVER_HEALTH=200`** (~6.5s startup), stopped cleanly.
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 68 source files`).
+- `uv run pytest -v` → exit `0` (**`83 passed, 2 warnings in 35.23s`** — same 2 benign upstream warnings).
+
+### Next Stage
+
+- **M9.1 Stage 3 — Observability Integration** (awaiting user go-ahead).
