@@ -13,6 +13,7 @@ dependencies = [
     "langgraph-checkpoint-postgres>=2.0,<4",
     "livekit-agents>=1.9.7",
     "livekit-api>=2.1.0",
+    "livekit-plugins-gnani>=1.9.7",
     "mcp>=1.9,<2",
     "psycopg-pool>=3.2,<4",
     "psycopg[binary]>=3.2,<4",

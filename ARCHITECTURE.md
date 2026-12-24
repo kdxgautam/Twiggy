@@ -1,8 +1,8 @@
 # Twiggy Genie — Architecture Specification
 
-**Status:** Frozen baseline (M0 Stage 0.2)  
+**Status:** Final Implemented Architecture (M0–M10)  
 **Date:** 2026-12-24  
-**Related documents:** [docs/dataset-audit.md](docs/dataset-audit.md), [docs/contracts.md](docs/contracts.md), [docs/policy-and-confirmation.md](docs/policy-and-confirmation.md), [docs/threat-model.md](docs/threat-model.md), [docs/adr/](docs/adr/)
+**Related documents:** [docs/dataset-audit.md](docs/dataset-audit.md), [docs/contracts.md](docs/contracts.md), [docs/policy-and-confirmation.md](docs/policy-and-confirmation.md), [docs/threat-model.md](docs/threat-model.md), [docs/DEMO_AND_WALKTHROUGH.md](docs/DEMO_AND_WALKTHROUGH.md), [docs/adr/](docs/adr/)
 
 ---
 
@@ -251,3 +251,27 @@ The original `intents.json` and its `expect` predicates remain **completely unto
 | **README vs data range discrepancies** (`spice_level` `0..5` vs README `1..5`; `price_band` `1..3` vs README `1..4`) | DB `CHECK` constraints and API validation allow `spice_level` `0..5` and `price_band` `1..3` (accepting filter `1..4` cleanly without error, returning `0` matches for `price_band=4`). | Documented accurately in README and API schemas. |
 | **`eggetarian` missing from `intents.json`** (`22` veg, `12` nonveg, `6` jain) | Fully supported in DB, API, MCP, and policy engine (`veg_type IN ('veg','egg')`). | Covered in independent M1–M3 tests and Stage 0.3 synthetic eval scenarios. |
 | **62 `nonveg` dishes carry `'egg'` allergen** | Policy checks both `veg_type` AND `dish_allergens` independently; never assume `'egg'` allergen exists only on `veg_type='egg'`. | Verified by deterministic policy unit & integration tests. |
+
+---
+
+## 8. Implemented M6–M10 Extensions
+
+### 8.1 Durable Order Lifecycle SSE (M8)
+- `backend/app/events/order_stream.py` + `GET /api/orders/{order_id}/events` emits sequenced SSE frames (`order_snapshot`, `order_event`, `terminal`, `resync`) reconciled from persisted `orders.placed_at` timestamps and injectable `Clock`.
+- Opens a short-lived DB session per poll (never held across `asyncio.sleep`) so instances remain stateless and Cloud Run / pool safe.
+- Resumes via `after_sequence` or `Last-Event-ID`; stale/out-of-range cursors automatically re-sync with `order_snapshot`. Ownership is validated synchronously (`404 NOT_FOUND` on cross-user access).
+
+### 8.2 Preference Memory & Time-of-Day Suggestions (M8–M9)
+- Migration `0002_pref_memory_cleared_at` adds `profiles.preference_memory_cleared_at TIMESTAMPTZ NULL`.
+- `backend/app/profiles/preferences.py` derives favorite restaurant/cuisine, usual IST hour, median spend, and quantity-weighted spice level from authorized non-cancelled orders after the clear marker (zero PII returned).
+- Contributes a strictly bounded soft bonus (`<= +0.06`, clamped `<= 1.0`) in `ranking.py`; explicit filters, diet, and allergens always win. `suggest_usual_order` and `suggest_time_of_day` (`Asia/Kolkata` meal slots in `time_of_day.py`) freshly re-check availability, diet, canonical/unsupported allergens, and prices, and always return `auto_order: false`.
+- Total MCP surface: **18 tools** (8 mandatory + 6 extended + 3 preference memory + 1 time-of-day).
+
+### 8.3 LiveKit + Gnani Voice Pipeline & Safety Guards (M9)
+- `POST /api/voice/token` issues 10-minute scoped LiveKit room JWTs (`503 VOICE_NOT_CONFIGURED` when unset; zero Twiggy JWTs/PII in metadata).
+- `POST /api/voice/threads/{thread_id}/utterance` enforces `backend/app/voice/guards.py`: blocks incomplete (`is_final=false`, trailing ellipsis/hyphen) and low-confidence (`< 0.75`) transcriptions before invoking `GenieWorkflow`, and flags allergen/quantity/confirmation utterances for readback.
+- `backend/app/voice/livekit_agent.py` automatically selects **`livekit-plugins-gnani`** (`gnani.STT` `en-IN` + `gnani.TTS` `timbre-v2.5` / `Nalini` / `language="auto"`) when `GNANI_API_KEY` is configured, falling back to LiveKit Inference (`deepgram/nova-3` + `cartesia/sonic-3`).
+
+### 8.4 Production Deployment Topology (M10 — Local Packaging Ready)
+- `backend/Dockerfile` (Python 3.12-slim + `uv sync --frozen --no-dev`, non-root user, stateless `uvicorn --proxy-headers`) and `frontend/Dockerfile` (`node:22-alpine` build → `nginx:1.27-alpine` SPA serving) target Cloud Run + Neon Postgres.
+- Neon migrations run once against the **direct** URL; Cloud Run serves traffic using the **pooled** URL. All secrets live in Secret Manager; no cloud resources or public push have been executed without explicit authorization.

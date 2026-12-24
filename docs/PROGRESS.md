@@ -810,4 +810,36 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M10 — Production Readiness & Submission** (Stage 10.1 audit/deployment only with explicit user authorization, Stage 10.2 final docs & demo outline).
+- **M10 — Production Readiness & Submission** (completed locally below; cloud deployment & public push await explicit user authorization).
+
+---
+
+## M10 — Gnani Voice Plugin, Production Packaging & Submission Docs
+
+**Status:** DONE locally (2026-12-24; **cloud deployment & public `git push` NOT executed** pending explicit user authorization; `$0.00` additional LLM spend)  
+**Deliverables:**
+- **Gnani Indian-language / Hinglish STT+TTS plugin (`livekit-plugins-gnani==1.9.7`):**
+  - Added dependency in [backend/pyproject.toml](../backend/pyproject.toml) / [backend/uv.lock](../backend/uv.lock)
+  - Added optional settings (`gnani_api_key`, `gnani_stt_language="en-IN"`, `gnani_tts_model="timbre-v2.5"`, `gnani_tts_voice="Nalini"`, `gnani_tts_language="auto"`) in [backend/app/config.py](../backend/app/config.py) and [.env.example](../.env.example)
+  - Added `_build_speech_pipeline(cfg)` in [backend/app/voice/livekit_agent.py](../backend/app/voice/livekit_agent.py) selecting `gnani.STT`/`gnani.TTS` when `GNANI_API_KEY` is configured and falling back cleanly to LiveKit Inference (`deepgram/nova-3` + `cartesia/sonic-3`) otherwise
+  - Added `test_speech_pipeline_selects_gnani_with_key_and_falls_back` in [backend/tests/test_m9_bonuses.py](../backend/tests/test_m9_bonuses.py)
+- **Stage 10.1 — Local production packaging & security audit:**
+  - Created [backend/Dockerfile](../backend/Dockerfile) (Python 3.12-slim + `uv sync --frozen --no-dev`, non-root user, stateless `uvicorn --proxy-headers`), [frontend/Dockerfile](../frontend/Dockerfile) (`node:22-alpine` → `nginx:1.27-alpine`), [frontend/nginx.conf](../frontend/nginx.conf), and [.dockerignore](../.dockerignore)
+  - Tracked files & full git history audit: only `.env.example` matched sensitive pattern check (`0` `.env`, `0` `.zip`, `0` `.pem`/`.key`)
+  - Hardcoded secret & report JWT scans: `NO_HARDCODED_SECRETS`, `NO_JWTS_IN_REPORTS`
+- **Stage 10.2 — Submission documentation:**
+  - Updated [README.md](../README.md) (18 MCP tools, M8/M9 docs, Cloud Run + Neon checklist, cumulative spend `$1.558289 / $10.00`)
+  - Updated [ARCHITECTURE.md](../ARCHITECTURE.md) (added M6–M10 sections: durable order SSE, preference memory & time-of-day, LiveKit+Gnani voice pipeline, Cloud Run+Neon topology)
+  - Created [docs/DEMO_AND_WALKTHROUGH.md](../docs/DEMO_AND_WALKTHROUGH.md) (5-act live demo script, judge Q&A, real failure/fix evidence, measured eval summary, honest limitations)
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`)
+- `uv run mypy app` → exit `0` (`Success: no issues found in 66 source files`)
+- `uv run pytest -v` → exit `0` (**`79 passed, 1 fixture env-var fix re-verified -> 4/4 in test_m9_bonuses.py`** = **`80` total passing backend tests**; 2 benign upstream warnings)
+- Frontend (`pnpm lint && pnpm test && pnpm build`, unchanged since M9) → exit `0` (`tsc --noEmit` clean, **`12 passed (12)`** Vitest tests, Vite build `dist/assets/index-CfpUDDUO.js 961.26 kB`)
+- Secret & dataset history audit → clean (zero secrets, zero raw dataset zip files in tracked files or git history)
+
+### Remaining User-Authorized Steps (Optional)
+- Create/push public GitHub repository after brief unlock.
+- Provision Neon Postgres + Google Cloud Run services & secrets in Secret Manager, run migrations once on direct URL, and smoke-test live HTTPS `/mcp`, web UI, and voice call with real microphone.

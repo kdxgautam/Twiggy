@@ -380,3 +380,28 @@ def test_voice_vs_text_parity_and_hinglish_mixed_confirm_guard(
         for uid in (uid_v, uid_t):
             if uid is not None:
                 _cleanup(seeded_engine_m9, uid)
+
+
+def test_speech_pipeline_selects_gnani_with_key_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.voice.livekit_agent import _build_speech_pipeline
+
+    monkeypatch.delenv("GNANI_API_KEY", raising=False)
+    monkeypatch.setenv("LIVEKIT_API_KEY", "test-lk-key")
+    monkeypatch.setenv("LIVEKIT_API_SECRET", "test-lk-secret-value-at-least-32-bytes")
+    cfg_fallback = Settings(gnani_api_key=None)
+    _stt_fb, _tts_fb, provider_fb = _build_speech_pipeline(cfg_fallback)
+    assert provider_fb == "livekit_inference"
+
+    cfg_gnani = Settings(
+        gnani_api_key=SecretStr("gnani-test-key-not-real"),
+        gnani_stt_language="en-IN",
+        gnani_tts_model="timbre-v2.5",
+        gnani_tts_voice="Nalini",
+        gnani_tts_language="auto",
+    )
+    stt_g, tts_g, provider_g = _build_speech_pipeline(cfg_gnani)
+    assert provider_g == "gnani"
+    assert stt_g.__class__.__module__.startswith("livekit.plugins.gnani")
+    assert tts_g.__class__.__module__.startswith("livekit.plugins.gnani")

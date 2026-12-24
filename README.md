@@ -2,7 +2,7 @@
 
 Policy-constrained food ordering backend and authenticated remote MCP server (`Streamable HTTP` at `/mcp`) for simulated ordering across six Indian cities.
 
-> **Current status:** **M0–M7 complete** (dataset audit, frozen contracts/ADRs, Python 3.12 + PostgreSQL scaffold, auth/profile, SQL-first catalogue discovery/ranking/conflicts, central policy engine, cart/checkout/orders/simulator, verified `/mcp` server, LangGraph hybrid Genie agent with Vertex AI ADC support, chat-first React 19 + SSE web UI, and reproducible live HTTP `/mcp` evaluation harness with uncontaminated `frozen_test` results). **M8–M10** (live order SSE push, preference memory, optional bonuses, cloud deployment) remain. No real payments or orders: simulation only.
+> **Current status:** **M0–M9 + M10 local submission readiness complete** (dataset audit, frozen contracts/ADRs, Python 3.12 + PostgreSQL scaffold, auth/profile, SQL-first catalogue discovery/ranking/conflicts, central policy engine, cart/checkout/orders/simulator, verified `/mcp` server with **18 tools**, LangGraph hybrid Genie agent with Vertex AI ADC support, chat-first React 19 + SSE web UI, live HTTP `/mcp` evaluation harness with uncontaminated `frozen_test` results, durable order SSE streaming + preference memory, Hinglish + IST time-of-day + LiveKit/Gnani voice ordering, production Dockerfiles, and clean secret/history audit). Cloud deployment and public repo push remain **pending explicit user authorization**. No real payments or orders: simulation only.
 
 ## Local Setup
 
@@ -71,10 +71,12 @@ Normal user signup/login live at `POST /api/auth/signup` and `POST /api/auth/log
 - **Auth:** `Authorization: Bearer <token>` required on every request (`401 UNAUTHENTICATED` on missing/invalid/expired tokens; max body `262144` bytes)
 - **Safety:** Every tool derives identity from the verified JWT (`user_id` is never a tool parameter). `restaurants.description` is omitted from default tool payloads.
 
-### Available Tools (14 total)
+### Available Tools (18 total)
 
 - **Mandatory 8:** `search_restaurants`, `get_menu`, `add_to_cart`, `view_cart`, `preview_order`, `place_order`, `track_order`, `cancel_order`
 - **Extended 6:** `update_cart_item`, `remove_from_cart`, `replace_cart_item`, `clear_cart`, `get_profile`, `approve_high_value_order`
+- **Preference Memory (M8, 3):** `get_preference_memory`, `suggest_usual_order`, `clear_preference_memory`
+- **Time-of-Day (M9, 1):** `suggest_time_of_day`
 
 **Expected order flow:**
 1. Discover: `search_restaurants` / `get_menu` (pass `restaurant_id`, e.g. `R001`).
@@ -154,14 +156,36 @@ Unauthorized placements / duplicate orders / cross-user leaks / token leaks: **`
 - **External MCP client consent boundary:** server enforces `preview_order` + `confirmation_id` + `>₹2,000` second approval, but cannot cryptographically verify a human clicked "yes" inside an external third-party MCP client.
 - **Interactive Chrome visual check deferred:** automated Vitest/RTL checks cover frontend components & SSE streaming; live Chrome DevTools inspection requires enabling remote debugging (`chrome://inspect/#remote-debugging`).
 
+## Live Tracking, Preference Memory & Optional Bonuses (M8–M9)
+
+- **Durable Order SSE (`M8`):** `GET /api/orders/{order_id}/events` (supports `after_sequence` and `Last-Event-ID` resume; emits `order_snapshot`, `order_event`, `terminal`, `resync`). Opens a fresh short DB session per poll (Cloud Run / pool safe) and enforces ownership synchronously (`404 NOT_FOUND` on cross-user access).
+- **Preference Memory (`M8`):** `GET /api/profile/preferences`, `DELETE /api/profile/preferences`, `GET /api/profile/usual`. Derives soft ranking signals (max `+0.06` bonus; zero PII) from non-cancelled orders after `preference_memory_cleared_at`. Explicit filters, diet, and allergens always win; usual suggestions freshly re-check availability, restrictions, and prices and never auto-order.
+- **Hinglish & Time-of-Day (`M9`):** Native English/Hindi/Hinglish intent extraction and replies via `GeminiModelAdapter` (`4/4` live checks, `$0.009222` est.). `GET /api/restaurants/suggestions/time-of-day` tailors picks to the current `Asia/Kolkata` meal slot (`breakfast`, `lunch`, `evening_snack`, `dinner`, `late_night`) through SQL-first `search_restaurants`.
+- **LiveKit + Gnani Voice Ordering (`M9`):**
+  - `POST /api/voice/token` issues 10-minute scoped LiveKit room JWTs (`503 VOICE_NOT_CONFIGURED` when unset; zero Twiggy JWTs/PII in metadata).
+  - `POST /api/voice/threads/{thread_id}/utterance` enforces transcription guards (blocks incomplete/`is_final=false` and `< 0.75` confidence utterances before committing; flags allergen/quantity/confirmation readbacks).
+  - Voice worker (`backend/app/voice/livekit_agent.py`): automatically selects **`livekit-plugins-gnani`** (`gnani.STT` `en-IN` + `gnani.TTS` `timbre-v2.5` / `Nalini` / `language="auto"`) when `GNANI_API_KEY` is set, falling back to LiveKit Inference (`deepgram/nova-3` + `cartesia/sonic-3`). Run locally with: `cd backend && uv run python -m app.voice.livekit_agent dev`.
+  - **Deferred bonus:** Group ordering (M9 #4) is intentionally deferred to protect core stability.
+
+## Production Deployment Checklist (Cloud Run + Neon)
+
+Local Docker packaging is provided in [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf), and [.dockerignore](.dockerignore). **No cloud resources have been created yet** pending explicit authorization:
+
+1. **Neon Postgres:** Run `alembic upgrade head` once against the **direct** (non-pooled) URL; serve Cloud Run from the **pooled** URL.
+2. **Secrets (Secret Manager, never in git/images):** `DATABASE_URL`, `JWT_SECRET_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `GNANI_API_KEY`, and Vertex AI ADC service account / `GEMINI_API_KEY`.
+3. **Cloud Run Backend:** Stateless (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`), configure SSE request timeout (e.g. `300s`), `min-instances=0` (disclose cold starts on first hit), no public admin/reset/debug endpoints, keep `/api/eval/token` rate limiting enabled.
+4. **Cloud Run Frontend:** Build `frontend/Dockerfile` with `--build-arg VITE_API_BASE_URL=https://<backend-url>`; set backend `CORS_ORIGINS` to the deployed frontend origin.
+5. **Post-deploy Smoke Test:** Verify `/health`, `/ready`, `POST /api/eval/token`, live TCP `/mcp`, SSE order resume, and cross-user isolation with fresh eval profiles.
+
 ## Documentation
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) — topology, PostgreSQL schema, state machines, availability/ETA/pricing, dataset-inconsistency handling
+- [ARCHITECTURE.md](ARCHITECTURE.md) — topology, PostgreSQL schema, state machines, availability/ETA/pricing, M6–M9 additions, deployment topology
+- [docs/DEMO_AND_WALKTHROUGH.md](docs/DEMO_AND_WALKTHROUGH.md) — step-by-step live demo script, judge Q&A, measured eval summary, and honest limitations
 - [docs/contracts.md](docs/contracts.md) — REST & MCP tool schemas, annotations, and error codes
 - [docs/policy-and-confirmation.md](docs/policy-and-confirmation.md) — central policy decision table, confirmation & `>₹2,000` protocol, external client trust boundary
 - [docs/threat-model.md](docs/threat-model.md) — prompt-injection & security mitigations
 - [docs/dataset-audit.md](docs/dataset-audit.md) — factual audit of `twiggy_genie_v1`
-- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$1.549067` est. spent)
+- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$1.558289` est. spent)
 - [docs/PROGRESS.md](docs/PROGRESS.md) — milestone-wise execution log and measured checks
 - [evals/reports/](evals/reports/) — redacted Stage 5.3, Stage 7.2, and Stage 7.3 JSON/CSV/Markdown reports
 - [docs/adr/](docs/adr/) — architecture decision records (`ADR-0001`–`ADR-0005`)

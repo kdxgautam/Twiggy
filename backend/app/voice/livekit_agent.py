@@ -24,8 +24,38 @@ from livekit.agents import (
     llm,
 )
 
-from app.config import get_settings
+from app.config import Settings, get_settings
 from app.voice.guards import assess_voice_transcript
+
+
+def _build_speech_pipeline(cfg: Settings) -> tuple[Any, Any, str]:
+    """Select Gnani Indian-language STT/TTS when GNANI_API_KEY is set, else LiveKit Inference."""
+    gnani_key = (
+        cfg.gnani_api_key.get_secret_value().strip()
+        if cfg.gnani_api_key is not None
+        else os.environ.get("GNANI_API_KEY", "").strip()
+    )
+    if gnani_key:
+        from livekit.plugins import gnani
+
+        g_stt = gnani.STT(
+            language=cfg.gnani_stt_language,
+            sample_rate=16000,
+            format="transcribe",
+            api_key=gnani_key,
+        )
+        g_tts = gnani.TTS(
+            voice=cfg.gnani_tts_voice,
+            model=cfg.gnani_tts_model,
+            language=cfg.gnani_tts_language,
+            sample_rate=16000,
+            api_key=gnani_key,
+        )
+        return g_stt, g_tts, "gnani"
+
+    inf_stt = inference.STT(model=cfg.livekit_stt_model, language="multi")
+    inf_tts = inference.TTS(model=cfg.livekit_tts_model)
+    return inf_stt, inf_tts, "livekit_inference"
 
 
 def _extract_latest_user_text(chat_ctx: llm.ChatContext) -> str:
@@ -124,9 +154,10 @@ async def entrypoint(ctx: JobContext) -> None:
             except json.JSONDecodeError:
                 continue
 
+    stt, tts, _provider = _build_speech_pipeline(cfg)
     session: AgentSession[Any] = AgentSession(
-        stt=inference.STT(model=cfg.livekit_stt_model, language="multi"),
-        tts=inference.TTS(model=cfg.livekit_tts_model),
+        stt=stt,
+        tts=tts,
     )
     await session.start(
         room=ctx.room,

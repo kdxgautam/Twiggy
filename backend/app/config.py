@@ -41,12 +41,17 @@ class Settings(BaseSettings):
     )
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
-    # Optional M9 LiveKit voice configuration
+    # Optional M9 LiveKit voice & Gnani Indian-language STT/TTS configuration
     livekit_url: str | None = None
     livekit_api_key: SecretStr | None = None
     livekit_api_secret: SecretStr | None = None
     livekit_stt_model: str = "deepgram/nova-3"
     livekit_tts_model: str = "cartesia/sonic-3"
+    gnani_api_key: SecretStr | None = None
+    gnani_stt_language: str = "en-IN"
+    gnani_tts_model: str = "timbre-v2.5"
+    gnani_tts_voice: str = "Nalini"
+    gnani_tts_language: str = "auto"
     voice_min_confidence: float = 0.75
 
 

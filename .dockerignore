@@ -1,0 +1,19 @@
+# Exclude VCS, secrets, raw dataset archives, caches, and local artifacts
+.git
+.github
+.env
+.env.*
+!.env.example
+*.zip
+data/raw
+evals/results
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+frontend/dist
+*.log
+.DS_Store
