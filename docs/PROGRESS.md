@@ -24,7 +24,8 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M4** | 4.2 — Integration proof | **DONE** | Live TCP `uvicorn` + official `mcp==1.30.0` client proof, `README.md`, 46 tests green |
 | **Gate M4** | Remote MCP Server | **COMPLETE** | All M4 criteria verified over real Streamable HTTP transport |
 | **M5** | 5.1 — Baseline | **DONE** | `google-genai==1.75.0` adapter + scripted adapter, `IntentExtraction`/`merge_intent`, `MCPToolBridge`, `BaselineAgent`, 50 tests green (`GEMINI_API_KEY` pending for live run) |
-| **M5** | 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | Next stage |
+| **M5** | 5.2 — LangGraph workflow | **DONE** | `langgraph==1.3.6` + `AsyncPostgresSaver` (`3.3.0`), phase-gated allowlists, deterministic consent/high-value/order nodes, `/api/chat/threads*` REST/SSE, 57 tests green |
+| **M5** | 5.3 — Multi-turn & real-model validation | PENDING | Next stage |
 | **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
@@ -448,4 +449,39 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M5 Stage 5.2 — LangGraph Controlled Workflow** (install `langgraph` + `langgraph-checkpoint-postgres` via `uv`, phase-gated tool allowlists, explicit ask-vs-act logic, deterministic `place_order`/`approve_high_value_order` nodes, durable PostgreSQL checkpointing with `agent_threads` tenant ownership, and authenticated `/api/chat/threads*` REST/SSE routes).
+- **M5 Stage 5.2 — LangGraph Controlled Workflow** (completed below).
+
+---
+
+## M5 — Stage 5.2: LangGraph Controlled Workflow
+
+**Status:** DONE (2026-12-24; `$0.00` spent — scripted adapter used; live Gemini run awaits `GEMINI_API_KEY`)  
+**Deliverables:**
+- Dependencies & lock: [backend/pyproject.toml](../backend/pyproject.toml), [backend/uv.lock](../backend/uv.lock) (`langgraph==1.3.6`, `langgraph-checkpoint==4.4.2`, `langgraph-checkpoint-postgres==3.3.0`, `psycopg-pool==3.3.4`)
+- [backend/app/agent/workflow.py](../backend/app/agent/workflow.py) — `GenieWorkflow` (`StateGraph` + `AsyncPostgresSaver`) with `GenieGraphState` (bounded 20-message history, zero bearer tokens stored; `Principal` passed via `ContextVar`), strict `PHASE_ALLOWED_TOOLS` (`DISCOVERY` read-only, `CART_EDIT`, `PREVIEW`, `POST_ORDER`; `place_order`/`approve_high_value_order` never exposed to LLM), deterministic `preview`/`request_hv_approval`/`place_order`/`approve_and_place`/`post_order`/`decline`/`clarify`/`quick_qty_edit` nodes, and automatic stale-confirmation invalidation on external `cart_version` changes
+- [backend/app/agent/thread_service.py](../backend/app/agent/thread_service.py) — PostgreSQL `agent_threads` CRUD and strict owner-only `verify_thread_ownership` (`404 NOT_FOUND` on cross-user access)
+- [backend/app/api/chat.py](../backend/app/api/chat.py), [backend/app/main.py](../backend/app/main.py) — authenticated `POST /api/chat/threads`, `GET /api/chat/threads`, `GET /api/chat/threads/{thread_id}/messages` (no raw `confirmation_id` leaked), and `POST /api/chat/threads/{thread_id}/turns` (JSON and SSE `text/event-stream` emitting `tool_end`, `cart_snapshot`, `preview`, `approval_required`, `order_event`, `message_delta`, `done`); `AsyncConnectionPool` + `AsyncPostgresSaver.setup()` wired into FastAPI lifespan
+- [backend/tests/test_langgraph_workflow.py](../backend/tests/test_langgraph_workflow.py) (`7` integration tests on real PostgreSQL checkpointer covering multi-turn edit/decline/place/track/cancel, `"yes"` without preview, `>₹2,000` two-stage approval, ambiguity ask-vs-act rules, read-only `DISCOVERY` phase block, external REST cart edit invalidation, cross-user `404` isolation, SSE streaming, and durable resume across a fresh FastAPI/workflow instance)
+
+### Acceptance Criteria
+
+- [x] `langgraph==1.3.6` + `langgraph-checkpoint-postgres==3.3.0` (`psycopg-pool==3.3.4`) locked via `uv`.
+- [x] `place_order` and `approve_high_value_order` excluded from all LLM tool allowlists; deterministic consent/order nodes enforce exact `idempotency_key` (`{thread_id}:{turn_id}:place`).
+- [x] `DISCOVERY` phase blocks cart mutations (`TOOL_NOT_ALLOWED_IN_PHASE`); `order`/`edit_cart` enter `CART_EDIT` and auto-route mutations through `preview_node` pausing in `AWAITING_CONFIRMATION`.
+- [x] Mixed confirm+edit (`"yes, but make it two"`) edits and re-previews (0 orders); `"yes"` without preview creates preview only; high-value `>₹2,000` requires second explicit approval turn.
+- [x] External REST cart edit invalidates pending confirmation in the next workflow turn without placing a stale order.
+- [x] Durable checkpointing persists across fresh `FastAPI`/`GenieWorkflow` instances with zero bearer tokens in state; cross-user thread access returns `404 NOT_FOUND`.
+- [x] SSE streaming emits `tool_end`, `cart_snapshot`, `preview`, `message_delta`, and `done`.
+- [x] No Stage 5.3/M6 code started; no git push; `$0.00` LLM spend.
+
+### Checks Actually Run & Exact Results
+
+- `uv sync --python 3.12` → exit `0` (`langgraph==1.3.6`, `langgraph-checkpoint==4.4.2`, `langgraph-checkpoint-postgres==3.3.0`, `psycopg-pool==3.3.4` installed).
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 52 source files`).
+- `uv run pytest -v` → exit `0` (`57 passed, 2 warnings in 18.30s` — 2 upstream deprecation notices: Alembic `path_separator`, PyJWT `InsecureKeyLengthWarning` on intentional 12-byte negative test).
+  - Notes on earlier test runs caught & fixed during Stage 5.2: (1) `intake_node` initially routed `action="order"` into read-only `DISCOVERY`, caught by our phase allowlist blocking `add_to_cart` — fixed to enter `CART_EDIT` for `("order", "edit_cart")` and added explicit `test_discovery_phase_blocks_cart_mutation`; (2) test helper `_eval_user` read `user_id` from response body instead of decoding the frozen `{"token": "..."}` response; (3) test `_cleanup` omitted `IdempotencyRecord` before deleting `User`.
+
+### Next Stage
+
+- **M5 Stage 5.3 — Multi-turn & Real-Model Validation** (live Gemini Flash dev-split runs once `GEMINI_API_KEY` is provided within the `$10.00` cap, plus expanded multi-turn/adversarial validation across the controlled workflow).
