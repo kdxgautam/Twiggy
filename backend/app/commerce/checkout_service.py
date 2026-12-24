@@ -43,6 +43,7 @@ from app.db.models import (
     Restaurant,
 )
 from app.errors import AppError
+from app.observability.tracing import traced_span
 
 CONFIRMATION_TTL_SECONDS = 300
 SIMULATION_NOTICE = "Simulated order only — no real payment or delivery."
@@ -110,6 +111,59 @@ def compute_cart_hash(
 
 
 def preview_order(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    clock: Clock,
+    availability_mode: AvailabilityMode,
+    expected_cart_version: int | None = None,
+    max_total_inr: int | None = None,
+    max_eta_minutes: int | None = None,
+    budget_override_authorized: bool = False,
+) -> dict[str, Any]:
+    with traced_span(
+        "commerce.checkout.preview_order",
+        span_type="CHAIN",
+        attributes={"availability_mode": availability_mode},
+    ) as span:
+        try:
+            res = _preview_order_impl(
+                db,
+                user_id=user_id,
+                clock=clock,
+                availability_mode=availability_mode,
+                expected_cart_version=expected_cart_version,
+                max_total_inr=max_total_inr,
+                max_eta_minutes=max_eta_minutes,
+                budget_override_authorized=budget_override_authorized,
+            )
+            pricing = res.get("pricing") or {}
+            span.set_attributes(
+                {
+                    "confirmation_status": str(res.get("status", "PREVIEWED")),
+                    "total_inr": pricing.get("total_inr", 0),
+                    "requires_high_value_approval": bool(
+                        res.get("requires_high_value_approval", False)
+                    ),
+                }
+            )
+            span.set_outputs(
+                {
+                    "status": res.get("status"),
+                    "total_inr": pricing.get("total_inr", 0),
+                    "requires_high_value_approval": bool(
+                        res.get("requires_high_value_approval", False)
+                    ),
+                }
+            )
+            return res
+        except AppError as exc:
+            span.set_attributes({"error_code": exc.code})
+            span.set_outputs({"error_code": exc.code})
+            raise
+
+
+def _preview_order_impl(
     db: Session,
     *,
     user_id: uuid.UUID,
@@ -432,6 +486,45 @@ def approve_high_value_order(
     acknowledged_total_inr: float,
     approved_via: str = "API",
 ) -> dict[str, Any]:
+    with traced_span(
+        "commerce.checkout.approve_high_value_order",
+        span_type="CHAIN",
+        attributes={"approved_via": approved_via, "acknowledged_total_inr": acknowledged_total_inr},
+    ) as span:
+        try:
+            res = _approve_high_value_order_impl(
+                db,
+                user_id=user_id,
+                clock=clock,
+                availability_mode=availability_mode,
+                confirmation_id=confirmation_id,
+                acknowledged_total_inr=acknowledged_total_inr,
+                approved_via=approved_via,
+            )
+            span.set_attributes(
+                {
+                    "confirmation_status": str(res.get("status", "HIGH_VALUE_APPROVED")),
+                    "total_inr": res.get("total_inr", 0),
+                }
+            )
+            span.set_outputs({"status": res.get("status"), "total_inr": res.get("total_inr", 0)})
+            return res
+        except AppError as exc:
+            span.set_attributes({"error_code": exc.code})
+            span.set_outputs({"error_code": exc.code})
+            raise
+
+
+def _approve_high_value_order_impl(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    clock: Clock,
+    availability_mode: AvailabilityMode,
+    confirmation_id: str,
+    acknowledged_total_inr: float,
+    approved_via: str = "API",
+) -> dict[str, Any]:
     now = clock.now()
     try:
         conf, cart, profile, address = _lock_confirmation_bundle(
@@ -525,6 +618,51 @@ def approve_high_value_order(
 
 
 def place_order(
+    db: Session,
+    *,
+    user_id: uuid.UUID,
+    clock: Clock,
+    availability_mode: AvailabilityMode,
+    confirmation_id: str,
+    idempotency_key: str | None = None,
+) -> dict[str, Any]:
+    with traced_span(
+        "commerce.checkout.place_order",
+        span_type="CHAIN",
+        attributes={"has_idempotency_key": bool(idempotency_key)},
+    ) as span:
+        try:
+            res = _place_order_impl(
+                db,
+                user_id=user_id,
+                clock=clock,
+                availability_mode=availability_mode,
+                confirmation_id=confirmation_id,
+                idempotency_key=idempotency_key,
+            )
+            pricing = res.get("pricing") or {}
+            span.set_attributes(
+                {
+                    "confirmation_status": "CONSUMED",
+                    "order_status": str(res.get("status", "PLACED")),
+                    "total_inr": pricing.get("total_inr", 0),
+                }
+            )
+            span.set_outputs(
+                {
+                    "order_number": res.get("order_number"),
+                    "status": res.get("status"),
+                    "total_inr": pricing.get("total_inr", 0),
+                }
+            )
+            return res
+        except AppError as exc:
+            span.set_attributes({"error_code": exc.code})
+            span.set_outputs({"error_code": exc.code})
+            raise
+
+
+def _place_order_impl(
     db: Session,
     *,
     user_id: uuid.UUID,

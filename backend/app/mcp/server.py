@@ -7,6 +7,8 @@ No tool accepts a user_id parameter, and restaurants.description is never expose
 from __future__ import annotations
 
 import json
+import sys
+import time
 from collections.abc import Callable
 from typing import Any, Literal
 
@@ -37,6 +39,7 @@ from app.config import Settings
 from app.errors import AppError
 from app.mcp.auth_middleware import MAX_MCP_BODY_BYTES
 from app.mcp.context import require_mcp_principal
+from app.observability.tracing import traced_span
 from app.profiles.preferences import (
     clear_preference_memory,
     compute_preference_memory,
@@ -110,13 +113,26 @@ def create_mcp_server(
     )
 
     def _call_domain(fn: Callable[[Session, Principal], dict[str, Any]]) -> CallToolResult:
-        try:
-            principal = require_mcp_principal()
-            with session_factory() as db:
-                data = fn(db, principal)
-            return _ok_result(data)
-        except AppError as exc:
-            return _err_result(exc)
+        caller_name = sys._getframe(1).f_code.co_name.removeprefix("tool_")
+        t0 = time.perf_counter()
+        with traced_span(
+            f"mcp.server.{caller_name}",
+            span_type="TOOL",
+            attributes={"tool_name": caller_name, "layer": "mcp_server"},
+        ) as span:
+            try:
+                principal = require_mcp_principal()
+                with session_factory() as db:
+                    data = fn(db, principal)
+                duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                span.set_attributes({"is_error": False, "duration_ms": duration_ms})
+                return _ok_result(data)
+            except AppError as exc:
+                duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                span.set_attributes(
+                    {"is_error": True, "error_code": exc.code, "duration_ms": duration_ms}
+                )
+                return _err_result(exc)
 
     # ------------------------------------------------------------------
     # Mandatory 8 tools

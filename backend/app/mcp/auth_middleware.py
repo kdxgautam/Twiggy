@@ -14,6 +14,7 @@ from app.config import Settings
 from app.db.models import User
 from app.errors import AppError
 from app.mcp.context import reset_mcp_principal, set_mcp_principal
+from app.observability.tracing import restore_trace_context_from_headers
 
 MAX_MCP_BODY_BYTES = 262_144
 
@@ -155,8 +156,12 @@ class MCPAuthMiddleware:
         patched_scope["raw_path"] = b"/"
         patched_scope["root_path"] = ""
 
+        header_map = {
+            name.decode("latin-1").lower(): value.decode("latin-1") for name, value in headers
+        }
         ctx_token = set_mcp_principal(principal)
         try:
-            await self.app(patched_scope, replay_receive, send)
+            with restore_trace_context_from_headers(header_map):
+                await self.app(patched_scope, replay_receive, send)
         finally:
             reset_mcp_principal(ctx_token)

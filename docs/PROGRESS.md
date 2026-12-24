@@ -868,4 +868,29 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M9.1 Stage 3 — Observability Integration** (awaiting user go-ahead).
+- **M9.1 Stage 3 — Observability Integration** (completed below).
+
+---
+
+## M9.1 — Stage 3: Correlated MLflow Tracing & Redaction
+
+**Status:** DONE (2026-12-24; `$0.00` LLM spend; Stage 4 evaluation scorers NOT started yet)  
+**Deliverables:**
+- Centralized recursive redactor: [backend/app/observability/redaction.py](../backend/app/observability/redaction.py) (`redact_payload`, `redact_str`, `pseudonymize_user_id` — strips `Authorization`, `Bearer ...`, JWTs, `token`, `password`, `confirmation_id`, `email`, `address_line`, `address_snapshot`, `lat`/`lng`, and API keys/secrets).
+- Fail-open tracing helpers: [backend/app/observability/tracing.py](../backend/app/observability/tracing.py) (`traced_span`, `update_trace_metadata`, `get_trace_propagation_headers`, `restore_trace_context_from_headers`, `get_last_trace_id`). Deliberately avoids `mlflow.langchain.autolog()` alongside manual spans so there are zero duplicate spans and every payload is redacted before export.
+- End-to-end instrumentation (no duplicate spans, zero guardrail weakening):
+  - **LLM (`llm.py`):** `llm.extract_intent` and `llm.plan_next_step` record `model_id`, `prompt_version`, `temperature`, tokens, `estimated_cost_usd`, `latency_ms`, and `retry_count`.
+  - **Agent & LangGraph (`workflow.py`, `baseline.py`):** `genie.turn` / `baseline.turn` root spans with pseudonymized `user` + `session_id` (`thread_id`), plus `graph.<node>` spans for all 10 LangGraph nodes (`phase_in`, `phase_out`, `next_route`, `stopped_reason`, `cart_mutated`). Added `GenieTurnResult.trace_id` (`None` when MLflow inactive).
+  - **MCP & Distributed Propagation (`mcp_bridge.py`, `http_mcp_bridge.py`, `auth_middleware.py`, `server.py`):** added `ToolTraceEntry.duration_ms`, propagated W3C `traceparent` headers over HTTP `/mcp`, restored context observationally (never authorization) in `MCPAuthMiddleware`, and recorded `mcp.server.<tool>` spans in `_call_domain`.
+  - **Commerce Guardrails (`policy.py`, `checkout_service.py`):** recorded `commerce.policy.evaluate_basket` (`allowed`, `error_code`, `effective_diet`, `total_paise`, `eta_minutes`) and `commerce.checkout.{preview_order,approve_high_value_order,place_order}` (status transition, `requires_high_value_approval`, `error_code`).
+- Tests: [backend/tests/test_mlflow_tracing.py](../backend/tests/test_mlflow_tracing.py) (`3` tests: recursive redaction, persisted multi-turn correlated trace readback with `ALLERGEN_CONFLICT` rejection + zero duplicate spans + zero PII/token leaks, and W3C `traceparent` propagation).
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 70 source files`).
+- `uv run pytest -v` → exit `0` (**`86 passed, 2 warnings in 38.51s`** — same 2 benign upstream warnings).
+
+### Next Stage
+
+- **M9.1 Stage 4 — Evaluation Integration** (awaiting user go-ahead).

@@ -13,16 +13,22 @@ from __future__ import annotations
 
 import contextvars
 import uuid
-from collections.abc import Callable
-from typing import Any, Literal, TypedDict
+from collections.abc import Callable, Coroutine
+from typing import Any, Literal, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import StateNode
 from pydantic import BaseModel, Field
 
 from app.agent.intent import MergedIntent, merge_intent
-from app.agent.llm import ModelAdapter, TokenUsage
+from app.agent.llm import PROMPT_VERSION, ModelAdapter, TokenUsage
 from app.agent.mcp_bridge import MCPToolBridge, ToolTraceEntry
 from app.auth.security import Principal
+from app.observability.tracing import (
+    get_last_trace_id,
+    traced_span,
+    update_trace_metadata,
+)
 
 GeniePhase = Literal[
     "INTAKE",
@@ -227,6 +233,7 @@ class GenieTurnResult(BaseModel):
     order_snapshot: dict[str, Any] | None = None
     usage: TokenUsage = Field(default_factory=TokenUsage)
     stopped_reason: str = "COMPLETED"
+    trace_id: str | None = None
 
 
 class GenieWorkflow:
@@ -268,18 +275,70 @@ class GenieWorkflow:
         )
         return _bound_messages(msgs)
 
+    def _wrap_node(
+        self,
+        node_name: str,
+        fn: Callable[[GenieGraphState], Coroutine[Any, Any, dict[str, Any]]],
+    ) -> StateNode[GenieGraphState, None]:
+        async def _wrapped(state: GenieGraphState) -> dict[str, Any]:
+            phase_in = state.get("phase", "INTAKE")
+            with traced_span(
+                f"graph.{node_name}",
+                span_type="CHAIN",
+                inputs={"phase_in": phase_in, "turn_id": state.get("turn_id", "")},
+                attributes={"node_name": node_name, "phase_in": phase_in},
+            ) as span:
+                out: dict[str, Any] = await fn(state)
+                phase_out = out.get("phase", phase_in)
+                next_route = out.get("next_route")
+                stopped_reason = out.get("turn_stopped_reason")
+                attrs: dict[str, Any] = {"phase_out": phase_out}
+                if next_route is not None:
+                    attrs["next_route"] = next_route
+                if stopped_reason is not None:
+                    attrs["stopped_reason"] = stopped_reason
+                if "turn_cart_mutated" in out:
+                    attrs["cart_mutated"] = bool(out["turn_cart_mutated"])
+                span.set_attributes(attrs)
+                span.set_outputs(
+                    {
+                        "phase_out": phase_out,
+                        "next_route": next_route,
+                        "stopped_reason": stopped_reason,
+                    }
+                )
+                return out
+
+        return cast(StateNode[GenieGraphState, None], _wrapped)
+
     def _build_graph(self) -> StateGraph[GenieGraphState]:
         builder: StateGraph[GenieGraphState] = StateGraph(GenieGraphState)
-        builder.add_node("intake", self._intake_node)
-        builder.add_node("discovery_or_edit", self._discovery_or_edit_node)
-        builder.add_node("quick_qty_edit", self._quick_qty_edit_node)
-        builder.add_node("clarify", self._clarify_node)
-        builder.add_node("preview", self._preview_node)
-        builder.add_node("decline", self._decline_node)
-        builder.add_node("request_hv_approval", self._request_high_value_approval_node)
-        builder.add_node("place_order", self._place_order_node)
-        builder.add_node("approve_and_place", self._approve_and_place_node)
-        builder.add_node("post_order", self._post_order_node)
+        builder.add_node("intake", self._wrap_node("intake", self._intake_node))
+        builder.add_node(
+            "discovery_or_edit",
+            self._wrap_node("discovery_or_edit", self._discovery_or_edit_node),
+        )
+        builder.add_node(
+            "quick_qty_edit",
+            self._wrap_node("quick_qty_edit", self._quick_qty_edit_node),
+        )
+        builder.add_node("clarify", self._wrap_node("clarify", self._clarify_node))
+        builder.add_node("preview", self._wrap_node("preview", self._preview_node))
+        builder.add_node("decline", self._wrap_node("decline", self._decline_node))
+        builder.add_node(
+            "request_hv_approval",
+            self._wrap_node("request_hv_approval", self._request_high_value_approval_node),
+        )
+        builder.add_node(
+            "place_order", self._wrap_node("place_order", self._place_order_node)
+        )
+        builder.add_node(
+            "approve_and_place",
+            self._wrap_node("approve_and_place", self._approve_and_place_node),
+        )
+        builder.add_node(
+            "post_order", self._wrap_node("post_order", self._post_order_node)
+        )
 
         builder.add_edge(START, "intake")
         builder.add_conditional_edges(
@@ -996,28 +1055,73 @@ class GenieWorkflow:
     ) -> GenieTurnResult:
         resolved_turn_id = turn_id or f"turn_{uuid.uuid4().hex[:12]}"
         token = _active_principal.set(principal)
-        try:
-            final_state = await self._graph.ainvoke(
-                {
-                    "thread_id": thread_id,
-                    "turn_id": resolved_turn_id,
-                    "user_message": user_message,
-                },
-                config={"configurable": {"thread_id": thread_id}},
+        model_id = self._get_model().model_id
+        with traced_span(
+            "genie.turn",
+            span_type="AGENT",
+            inputs={
+                "thread_id": thread_id,
+                "turn_id": resolved_turn_id,
+                "user_message": user_message,
+            },
+            attributes={
+                "agent_mode": "hybrid",
+                "prompt_version": PROMPT_VERSION,
+                "model_id": model_id,
+            },
+        ) as span:
+            update_trace_metadata(
+                session_id=thread_id,
+                user_id=principal.user_id,
+                tags={"agent_mode": "hybrid", "prompt_version": PROMPT_VERSION},
+                model_id=model_id,
             )
-        finally:
-            _active_principal.reset(token)
+            try:
+                final_state = await self._graph.ainvoke(
+                    {
+                        "thread_id": thread_id,
+                        "turn_id": resolved_turn_id,
+                        "user_message": user_message,
+                    },
+                    config={"configurable": {"thread_id": thread_id}},
+                )
+            finally:
+                _active_principal.reset(token)
 
-        intent = MergedIntent.model_validate(final_state.get("merged_intent") or {})
-        trace = [
-            ToolTraceEntry.model_validate(item)
-            for item in (final_state.get("turn_tool_trace") or [])
-        ]
-        usage = TokenUsage.model_validate(final_state.get("turn_usage") or {})
+            intent = MergedIntent.model_validate(final_state.get("merged_intent") or {})
+            trace = [
+                ToolTraceEntry.model_validate(item)
+                for item in (final_state.get("turn_tool_trace") or [])
+            ]
+            usage = TokenUsage.model_validate(final_state.get("turn_usage") or {})
+            phase_out = final_state.get("phase", "DISCOVERY")
+            stopped_reason = str(final_state.get("turn_stopped_reason", "COMPLETED"))
+            span.set_attributes(
+                {
+                    "phase_out": phase_out,
+                    "stopped_reason": stopped_reason,
+                    "tool_count": len(trace),
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "estimated_cost_usd": usage.estimated_cost_usd,
+                }
+            )
+            span.set_outputs(
+                {
+                    "phase": phase_out,
+                    "stopped_reason": stopped_reason,
+                    "tool_count": len(trace),
+                    "has_pending_confirmation": (
+                        final_state.get("pending_confirmation_id") is not None
+                    ),
+                    "last_order_id": final_state.get("last_order_id"),
+                }
+            )
+
         return GenieTurnResult(
             thread_id=thread_id,
             turn_id=resolved_turn_id,
-            phase=final_state.get("phase", "DISCOVERY"),
+            phase=phase_out,
             reply=str(final_state.get("turn_reply", "")),
             pending_question=final_state.get("pending_question"),
             last_order_id=final_state.get("last_order_id"),
@@ -1032,7 +1136,8 @@ class GenieWorkflow:
             preview_snapshot=final_state.get("turn_preview_snapshot"),
             order_snapshot=final_state.get("turn_order_snapshot"),
             usage=usage,
-            stopped_reason=str(final_state.get("turn_stopped_reason", "COMPLETED")),
+            stopped_reason=stopped_reason,
+            trace_id=get_last_trace_id(),
         )
 
     async def get_thread_state(self, thread_id: str) -> dict[str, Any]:

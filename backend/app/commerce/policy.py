@@ -23,6 +23,7 @@ from app.catalogue.service import AvailabilityMode
 from app.clock import Clock
 from app.db.models import Address, Dish, Profile, Restaurant
 from app.errors import AppError
+from app.observability.tracing import traced_span
 from app.profiles.normalization import CITY_CENTROIDS
 
 HIGH_VALUE_THRESHOLD_PAISE = 200_000  # Strictly above INR 2,000 requires second approval.
@@ -83,6 +84,67 @@ def evaluate_basket_policy(
 
     Raises AppError with typed error codes on the first violated invariant.
     """
+    with traced_span(
+        "commerce.policy.evaluate_basket",
+        span_type="CHAIN",
+        attributes={
+            "restaurant_id": restaurant.id,
+            "item_count": len(basket_items),
+            "availability_mode": availability_mode,
+        },
+    ) as span:
+        try:
+            res = _evaluate_basket_policy_impl(
+                profile=profile,
+                address=address,
+                restaurant=restaurant,
+                basket_items=basket_items,
+                clock=clock,
+                availability_mode=availability_mode,
+                explicit_diet=explicit_diet,
+                explicit_excluded_allergens=explicit_excluded_allergens,
+                explicit_max_total_paise=explicit_max_total_paise,
+                explicit_max_eta_minutes=explicit_max_eta_minutes,
+                budget_override_authorized=budget_override_authorized,
+            )
+            span.set_attributes(
+                {
+                    "allowed": True,
+                    "effective_diet": res.effective_diet,
+                    "total_paise": res.pricing.total_paise,
+                    "eta_minutes": res.eta_minutes,
+                    "requires_high_value_approval": res.requires_high_value_approval,
+                }
+            )
+            span.set_outputs(
+                {
+                    "allowed": True,
+                    "total_inr": res.pricing.total_paise / 100.0,
+                    "eta_minutes": res.eta_minutes,
+                    "requires_high_value_approval": res.requires_high_value_approval,
+                }
+            )
+            return res
+        except AppError as exc:
+            span.set_attributes({"allowed": False, "error_code": exc.code})
+            span.set_outputs({"allowed": False, "error_code": exc.code})
+            raise
+
+
+def _evaluate_basket_policy_impl(
+    *,
+    profile: Profile,
+    address: Address,
+    restaurant: Restaurant,
+    basket_items: Sequence[tuple[Dish, list[str], int]],
+    clock: Clock,
+    availability_mode: AvailabilityMode,
+    explicit_diet: str | None = None,
+    explicit_excluded_allergens: Sequence[str] | None = None,
+    explicit_max_total_paise: int | None = None,
+    explicit_max_eta_minutes: int | None = None,
+    budget_override_authorized: bool = False,
+) -> BasketEvaluation:
     if not basket_items:
         raise AppError("EMPTY_CART", "Cart is empty.", status_code=409)
 

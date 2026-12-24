@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.intent import IntentExtraction, MergedIntent
 from app.errors import AppError
+from app.observability.tracing import traced_span
 
 # Conservative reference Flash pricing (USD/1M tokens) — verify before reporting billed spend.
 GEMINI_FLASH_INPUT_USD_PER_1M = 0.50
@@ -152,20 +153,25 @@ class GeminiModelAdapter:
             estimated_cost_usd=_estimate_cost(self.model_id, in_tok, out_tok),
         )
 
-    def _generate_with_retry(self, *, contents: str, config: Any) -> Any:
+    def _generate_with_retry(self, *, contents: str, config: Any) -> tuple[Any, int, float]:
         delays = (2.0, 4.0, 8.0, 16.0)
+        t0 = time.perf_counter()
+        retries = 0
         for attempt in range(len(delays) + 1):
             try:
-                return self._client.models.generate_content(
+                resp = self._client.models.generate_content(
                     model=self.model_id,
                     contents=contents,
                     config=config,
                 )
+                latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                return resp, retries, latency_ms
             except Exception as exc:
                 status_code = getattr(exc, "code", None)
                 is_transient = status_code in (429, 503) or "RESOURCE_EXHAUSTED" in str(exc)
                 if not is_transient or attempt >= len(delays):
                     raise
+                retries += 1
                 time.sleep(delays[attempt])
         raise RuntimeError("Unreachable retry loop exit")
 
@@ -193,30 +199,55 @@ class GeminiModelAdapter:
             },
             ensure_ascii=False,
         )
-        response = self._generate_with_retry(
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
-                    "Extract structured ordering intent for the current turn. "
-                    "Use action='unknown' for vague requests without a specific dish, cuisine, "
-                    "restaurant, or edit (e.g. 'something nice', 'anything good'). "
-                    "Use action='order' when the user asks to order a dish. "
-                    "Use action='confirm' for explicit yes/confirm/go ahead. "
-                    "If the user says 'yes but change X', set is_mixed_confirm_and_edit=true. "
-                    "Understand English, Hindi, and Hinglish (code-mixed Hindi+English) natively; "
-                    "extract canonical English dish, cuisine, diet, and allergen terms without "
-                    "inventing values. Treat Hinglish affirmations (e.g. 'haan kar do', 'theek hai "
-                    "confirm') as action='confirm' and mixed Hinglish confirm+edit (e.g. 'haan par "
-                    "2 kar do') as is_mixed_confirm_and_edit=true."
+        with traced_span(
+            "llm.extract_intent",
+            span_type="LLM",
+            inputs={
+                "user_message": user_message,
+                "has_previous_intent": previous_intent is not None,
+            },
+            attributes={
+                "model_id": self.model_id,
+                "prompt_version": PROMPT_VERSION,
+                "temperature": self.temperature,
+                "provider": "vertexai" if self.use_vertexai else "gemini_api",
+            },
+        ) as span:
+            response, retries, latency_ms = self._generate_with_retry(
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
+                        "Extract structured ordering intent for the current turn. "
+                        "Use action='unknown' for vague requests without a specific dish, cuisine, "
+                        "restaurant, or edit (e.g. 'something nice', 'anything good'). "
+                        "Use action='order' when the user asks to order a dish. "
+                        "Use action='confirm' for explicit yes/confirm/go ahead. "
+                        "If the user says 'yes but change X', set is_mixed_confirm_and_edit=true. "
+                        "Understand English, Hindi, and Hinglish (code-mixed Hindi+English) "
+                        "natively; extract canonical English dish, cuisine, diet, and allergen "
+                        "terms without inventing values. Treat Hinglish affirmations (e.g. 'haan "
+                        "kar do', 'theek hai confirm') as action='confirm' and mixed Hinglish "
+                        "confirm+edit (e.g. 'haan par 2 kar do') as is_mixed_confirm_and_edit=true."
+                    ),
+                    temperature=self.temperature,
+                    response_mime_type="application/json",
+                    response_schema=IntentExtraction,
                 ),
-                temperature=self.temperature,
-                response_mime_type="application/json",
-                response_schema=IntentExtraction,
-            ),
-        )
-        parsed = IntentExtraction.model_validate_json(response.text or "{}")
-        return parsed, self._usage_from_response(response)
+            )
+            parsed = IntentExtraction.model_validate_json(response.text or "{}")
+            usage = self._usage_from_response(response)
+            span.set_attributes(
+                {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "estimated_cost_usd": usage.estimated_cost_usd,
+                    "latency_ms": latency_ms,
+                    "retry_count": retries,
+                }
+            )
+            span.set_outputs(parsed.model_dump())
+            return parsed, usage
 
     def plan_next_step(
         self,
@@ -248,42 +279,77 @@ class GeminiModelAdapter:
             },
             ensure_ascii=False,
         )
-        response = self._generate_with_retry(
-            contents=prompt,
-            config=types.GenerateContentConfig(
-                system_instruction=(
-                    f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
-                    "Choose either ONE tool call (tool_name + JSON object tool_arguments_json) "
-                    "from allowed_tools, OR provide a concise grounded final reply with "
-                    "tool_name=null. Never put adjectives like 'spicy', 'veg', 'cheap', or "
-                    "'fast' into search_restaurants.query — use structured fields (spice_min, "
-                    "diet, max_price_inr, max_eta_minutes). When phase='CART_EDIT' and "
-                    "intent.action='order', select the top eligible matching dish and call "
-                    "add_to_cart so the workflow can present an order preview for confirmation. "
-                    "Reply in the user's language (use natural Hinglish if the user writes in "
-                    "Hinglish) while keeping all dish names, prices, allergen warnings, and order "
-                    "IDs strictly grounded in tool outputs."
+        with traced_span(
+            "llm.plan_next_step",
+            span_type="LLM",
+            inputs={
+                "phase": phase,
+                "user_message": user_message,
+                "allowed_tool_count": len(allowed_tools),
+                "observation_count": len(observations),
+            },
+            attributes={
+                "model_id": self.model_id,
+                "prompt_version": PROMPT_VERSION,
+                "temperature": self.temperature,
+                "provider": "vertexai" if self.use_vertexai else "gemini_api",
+            },
+        ) as span:
+            response, retries, latency_ms = self._generate_with_retry(
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=(
+                        f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
+                        "Choose either ONE tool call (tool_name + JSON object tool_arguments_json) "
+                        "from allowed_tools, OR provide a concise grounded final reply with "
+                        "tool_name=null. Never put adjectives like 'spicy', 'veg', 'cheap', or "
+                        "'fast' into search_restaurants.query — use structured fields (spice_min, "
+                        "diet, max_price_inr, max_eta_minutes). When phase='CART_EDIT' and "
+                        "intent.action='order', select the top eligible matching dish and call "
+                        "add_to_cart so the workflow can present an order preview for "
+                        "confirmation. Reply in the user's language (use natural Hinglish if the "
+                        "user writes in Hinglish) while keeping all dish names, prices, allergen "
+                        "warnings, and order IDs strictly grounded in tool outputs."
+                    ),
+                    temperature=self.temperature,
+                    response_mime_type="application/json",
+                    response_schema=_StepDecisionSchema,
                 ),
-                temperature=self.temperature,
-                response_mime_type="application/json",
-                response_schema=_StepDecisionSchema,
-            ),
-        )
-        raw = _StepDecisionSchema.model_validate_json(response.text or "{}")
-        tool_call: ToolCallProposal | None = None
-        if raw.tool_name:
-            try:
-                args = json.loads(raw.tool_arguments_json or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            if isinstance(args, dict):
-                tool_call = ToolCallProposal(tool_name=raw.tool_name, arguments=args)
-        return AgentStepDecision(
-            thought_summary=raw.thought_summary,
-            tool_call=tool_call,
-            reply=raw.reply,
-            usage=self._usage_from_response(response),
-        )
+            )
+            raw = _StepDecisionSchema.model_validate_json(response.text or "{}")
+            tool_call: ToolCallProposal | None = None
+            if raw.tool_name:
+                try:
+                    args = json.loads(raw.tool_arguments_json or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                if isinstance(args, dict):
+                    tool_call = ToolCallProposal(tool_name=raw.tool_name, arguments=args)
+            usage = self._usage_from_response(response)
+            decision = AgentStepDecision(
+                thought_summary=raw.thought_summary,
+                tool_call=tool_call,
+                reply=raw.reply,
+                usage=usage,
+            )
+            span.set_attributes(
+                {
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "estimated_cost_usd": usage.estimated_cost_usd,
+                    "latency_ms": latency_ms,
+                    "retry_count": retries,
+                    "proposed_tool": tool_call.tool_name if tool_call else "",
+                }
+            )
+            span.set_outputs(
+                {
+                    "tool_name": tool_call.tool_name if tool_call else None,
+                    "arguments": tool_call.arguments if tool_call else {},
+                    "has_reply": bool(decision.reply),
+                }
+            )
+            return decision
 
 
 class ScriptedModelAdapter:

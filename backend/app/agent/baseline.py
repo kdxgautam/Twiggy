@@ -7,9 +7,10 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.agent.intent import MergedIntent, merge_intent
-from app.agent.llm import ModelAdapter, TokenUsage
+from app.agent.llm import PROMPT_VERSION, ModelAdapter, TokenUsage
 from app.agent.mcp_bridge import MCPToolBridge, ToolTraceEntry
 from app.auth.security import Principal
+from app.observability.tracing import traced_span, update_trace_metadata
 
 BASELINE_VERSION = "v1-single-loop"
 _CONSENT_GATED_TOOLS = frozenset({"place_order", "approve_high_value_order"})
@@ -43,6 +44,43 @@ class BaselineAgent:
         self._max_repeated_errors = max_repeated_errors
 
     async def run_turn(
+        self,
+        *,
+        principal: Principal,
+        user_message: str,
+        previous_intent: MergedIntent | None = None,
+    ) -> BaselineTurnResult:
+        with traced_span(
+            "baseline.turn",
+            span_type="AGENT",
+            inputs={"user_message": user_message},
+            attributes={"agent_mode": "baseline", "baseline_version": BASELINE_VERSION},
+        ) as span:
+            update_trace_metadata(
+                user_id=principal.user_id,
+                tags={"agent_mode": "baseline", "prompt_version": PROMPT_VERSION},
+                model_id=self._model.model_id,
+            )
+            res = await self._run_turn_impl(
+                principal=principal,
+                user_message=user_message,
+                previous_intent=previous_intent,
+            )
+            span.set_attributes(
+                {
+                    "stopped_reason": res.stopped_reason,
+                    "tool_count": len(res.tool_trace),
+                    "input_tokens": res.usage.input_tokens,
+                    "output_tokens": res.usage.output_tokens,
+                    "estimated_cost_usd": res.usage.estimated_cost_usd,
+                }
+            )
+            span.set_outputs(
+                {"stopped_reason": res.stopped_reason, "tool_count": len(res.tool_trace)}
+            )
+            return res
+
+    async def _run_turn_impl(
         self,
         *,
         principal: Principal,
