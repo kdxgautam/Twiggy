@@ -27,7 +27,8 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M5** | 5.2 — LangGraph workflow | **DONE** | `langgraph==1.3.6` + `AsyncPostgresSaver` (`3.3.0`), phase-gated allowlists, deterministic consent/high-value/order nodes, `/api/chat/threads*` REST/SSE, 57 tests green |
 | **M5** | 5.3 — Multi-turn & real-model validation | **DONE** | Vertex AI ADC (`gemini-3-flash-preview`, `global`), live dev trials `1/8 → 6/8` (`$0.2249` est. / `$10.00`), 66 tests green |
 | **Gate M5** | Genie Hybrid Agent | **COMPLETE** | Same MCP tools end-to-end, no unconfirmed placement, real failure/fix documented |
-| **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | Next stage |
+| **M6** | 6.1 — Design & UI | **DONE** | Vite + React 19 + TS + React Query 3-panel UI, native `<dialog>` drawers/modals, backend CORS, 4 Vitest + 66 pytest green |
+| **M6** | 6.2 — Streaming & sync | PENDING | Next stage |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
 | **M9** | Optional bonuses | PENDING | |
@@ -531,4 +532,49 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M6 Stage 6.1 — Genie Web Experience (Design & UI)** (responsive 3-panel chat-first web UI, auth/profile settings, grounded dish cards, tool trace, authoritative live cart, confirmation & high-value approval controls, order timeline).
+- **M6 Stage 6.1 — Genie Web Experience (Design & UI)** (completed below).
+
+---
+
+## M6 — Stage 6.1: Genie Web Experience (Design & UI)
+
+**Status:** DONE (2026-12-24)  
+**Deliverables:**
+- Backend CORS config: [backend/app/config.py](../backend/app/config.py) (`cors_origins="http://localhost:5173,http://127.0.0.1:5173"`), [backend/app/main.py](../backend/app/main.py) (`CORSMiddleware`, `allow_credentials=False`)
+- Frontend scaffold & lockfile: [frontend/package.json](../frontend/package.json), [frontend/pnpm-lock.yaml](../frontend/pnpm-lock.yaml), [frontend/tsconfig.json](../frontend/tsconfig.json), [frontend/vite.config.ts](../frontend/vite.config.ts) (`/api` and `/mcp` dev proxy), [frontend/index.html](../frontend/index.html)
+- Typed API client & accessible design system: [frontend/src/types/api.ts](../frontend/src/types/api.ts), [frontend/src/api/client.ts](../frontend/src/api/client.ts) (Bearer token in `sessionStorage`, cleared on logout/401; typed `AppApiError`), [frontend/src/styles/app.css](../frontend/src/styles/app.css) (warm neutral `#faf8f4`, deep forest green `#14532d`, terracotta accent `#9a3412`, desktop 3-panel grid collapsing to native `<dialog>` drawers `<1024px`, `:focus-visible`, `:user-invalid`, `forced-colors` fallbacks, `tabular-nums`, `.visually-hidden`, skip link)
+- Components:
+  - [frontend/src/components/AuthPanel.tsx](../frontend/src/components/AuthPanel.tsx) — Sign in / Sign up with `autocomplete`, accessible show/hide password toggle, diet radio `<fieldset>`, 7 canonical allergen checkboxes, city `<select>`, soft budget INR, delivery address `<textarea>`
+  - [frontend/src/components/ProfileModal.tsx](../frontend/src/components/ProfileModal.tsx) — native `<dialog>` via `showModal()` updating `PATCH /api/profile` and invalidating cached cart/preview state
+  - [frontend/src/components/Sidebar.tsx](../frontend/src/components/Sidebar.tsx) — brand, profile chips, Chat / Browse Menu / Orders navigation, saved conversation threads, Sign out
+  - [frontend/src/components/ChatWorkspace.tsx](../frontend/src/components/ChatWorkspace.tsx) — constraints & data-limitations header, grounded factual tool trace cards (never internal thoughts), clarification banner, IME-safe composer (`!e.nativeEvent.isComposing`)
+  - [frontend/src/components/CatalogueBrowser.tsx](../frontend/src/components/CatalogueBrowser.tsx) — `<search>` filters, grounded restaurant/dish cards, zero-match safe counterfactuals, duplicate-name ID display, native `<dialog>` confirmation on `RESTAURANT_MISMATCH`
+  - [frontend/src/components/CartPanel.tsx](../frontend/src/components/CartPanel.tsx) — authoritative `cart_version` edits, pricing/ETA breakdowns, allergen disclaimer, state badges (`Draft Cart` / `Previewed` / `Preview Stale` / `High-Value Approval Required (>₹2,000)`), stale preview gating, and explicit second-approval action before `Place Simulated Order`
+  - [frontend/src/components/OrdersPanel.tsx](../frontend/src/components/OrdersPanel.tsx) — order history, monotonic status timeline, simulation notice, and Cancel action gated on `cancellable`
+  - [frontend/src/App.tsx](../frontend/src/App.tsx), [frontend/src/main.tsx](../frontend/src/main.tsx)
+- Tests: [frontend/src/test/setup.ts](../frontend/src/test/setup.ts), [frontend/src/App.test.tsx](../frontend/src/App.test.tsx) (`4` Vitest + Testing Library tests)
+
+### Acceptance Criteria
+
+- [x] Original chat-first 3-panel layout with responsive mobile `<dialog>` drawers and warm neutral + deep green accessible palette.
+- [x] Auth signup/login and profile settings with diet, allergen, budget, and address controls.
+- [x] Grounded dish cards, factual tool trace, single clarification prompt, and explicit data-source limitations.
+- [x] Authoritative live cart panel tied to `cart_version` with stale preview disabling and distinct `>₹2,000` second-approval action.
+- [x] Order history/timeline and cancellability enforcement.
+- [x] Uses standard JSON turn requests in Stage 6.1 (Stage 6.2 will upgrade turn execution to SSE streaming & reconnect sync); no git push.
+
+### Checks Actually Run & Exact Results
+
+- Frontend (`frontend/`):
+  - `pnpm install` → exit `0` (`183` packages installed via pnpm `v10.33.0`)
+  - `pnpm lint` (`tsc --noEmit`) → exit `0`
+  - `pnpm test` (`vitest run`) → exit `0` (`4 passed (4)`)
+  - `pnpm build` (`vite build`) → exit `0` (`dist/assets/index-CqsaPzbg.js 318.81 kB`, `1.20s`)
+- Backend (`backend/`):
+  - `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py` → exit `0` (`All checks passed!`)
+  - `uv run mypy app` → exit `0` (`Success: no issues found in 52 source files`)
+  - `uv run pytest -v` → exit `0` (`66 passed, 2 warnings in 21.95s` — same 2 benign upstream warnings)
+
+### Next Stage
+
+- **M6 Stage 6.2 — Streaming & Sync** (upgrade chat turn submission to SSE `text/event-stream` consuming `tool_end`, `cart_snapshot`, `preview`, `approval_required`, `order_event`, `message_delta`, `done`; reconnect/resync canonical snapshots; visual browser verification across desktop & mobile).

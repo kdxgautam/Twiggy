@@ -1,0 +1,217 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { AlertCircle, X } from "lucide-react";
+import { api, AppApiError } from "../api/client";
+import {
+  CANONICAL_ALLERGENS,
+  SUPPORTED_CITIES,
+  type Diet,
+  type Profile,
+} from "../types/api";
+
+interface ProfileModalProps {
+  open: boolean;
+  profile: Profile | null;
+  onClose: () => void;
+  onSaved: (updated: Profile) => void;
+}
+
+const DIET_OPTIONS: Array<{ value: Diet; label: string }> = [
+  { value: "veg", label: "Vegetarian" },
+  { value: "jain", label: "Jain" },
+  { value: "eggetarian", label: "Eggetarian" },
+  { value: "nonveg", label: "Non-vegetarian" },
+];
+
+export function ProfileModal({ open, profile, onClose, onSaved }: ProfileModalProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const cityId = useId();
+  const budgetId = useId();
+  const addrId = useId();
+
+  const [diet, setDiet] = useState<Diet>("veg");
+  const [allergens, setAllergens] = useState<string[]>([]);
+  const [city, setCity] = useState("Bengaluru");
+  const [budget, setBudget] = useState("");
+  const [addressLine, setAddressLine] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (profile && open) {
+      setDiet(profile.diet);
+      setAllergens([...profile.canonical_allergens]);
+      setCity(profile.default_address?.city ?? "Bengaluru");
+      setBudget(profile.default_budget_inr ? String(profile.default_budget_inr) : "");
+      setAddressLine(profile.default_address?.address_line ?? "");
+      setError(null);
+    }
+  }, [profile, open]);
+
+  useEffect(() => {
+    const dlg = dialogRef.current;
+    if (!dlg) return;
+    if (open && !dlg.open) {
+      dlg.showModal();
+    } else if (!open && dlg.open) {
+      dlg.close();
+    }
+  }, [open]);
+
+  function toggleAllergen(item: string) {
+    setAllergens((prev) =>
+      prev.includes(item) ? prev.filter((a) => a !== item) : [...prev, item],
+    );
+  }
+
+  async function handleSave(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setError(null);
+    setSaving(true);
+    try {
+      const parsedBudget = budget.trim() ? Number.parseInt(budget, 10) : null;
+      const updated = await api.updateProfile({
+        diet,
+        allergens,
+        city,
+        default_budget_inr:
+          parsedBudget && Number.isFinite(parsedBudget) && parsedBudget > 0
+            ? parsedBudget
+            : null,
+        address_line: addressLine.trim() || null,
+      });
+      onSaved(updated);
+      onClose();
+    } catch (err) {
+      if (err instanceof AppApiError) {
+        setError(err.message);
+      } else {
+        setError("Could not update profile settings.");
+      }
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={titleId}
+      onClose={() => {
+        if (dialogRef.current) {
+          dialogRef.current.returnValue = "";
+        }
+        onClose();
+      }}
+    >
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          marginBlockEnd: "0.9rem",
+        }}
+      >
+        <h1 id={titleId} style={{ fontSize: "1.25rem" }}>
+          Profile &amp; Safety Settings
+        </h1>
+        <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close settings">
+          <X aria-hidden="true" size={18} />
+        </button>
+      </div>
+
+      <p className="hint" style={{ marginBlockEnd: "0.9rem" }}>
+        Saving changes bumps your profile version and invalidates any active order preview so
+        diet and allergen rules are always re-checked.
+      </p>
+
+      {error && (
+        <div className="banner banner-error" role="alert" style={{ marginBlockEnd: "0.9rem" }}>
+          <AlertCircle aria-hidden="true" size={18} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSave}>
+        <fieldset>
+          <legend>Dietary preference</legend>
+          <div className="radio-row">
+            {DIET_OPTIONS.map((opt) => (
+              <label key={opt.value} className="inline-check">
+                <input
+                  type="radio"
+                  name="profile-diet"
+                  value={opt.value}
+                  checked={diet === opt.value}
+                  onChange={() => setDiet(opt.value)}
+                />
+                <span>{opt.label}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <fieldset>
+          <legend>Excluded allergens</legend>
+          <div className="checkbox-grid">
+            {CANONICAL_ALLERGENS.map((alg) => (
+              <label key={alg} className="inline-check">
+                <input
+                  type="checkbox"
+                  name="profile-allergens"
+                  value={alg}
+                  checked={allergens.includes(alg)}
+                  onChange={() => toggleAllergen(alg)}
+                />
+                <span>{alg.replace("_", " ")}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+
+        <div className="field">
+          <label htmlFor={cityId}>City</label>
+          <select id={cityId} value={city} onChange={(e) => setCity(e.target.value)}>
+            {SUPPORTED_CITIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="field">
+          <label htmlFor={budgetId}>Default soft budget (INR)</label>
+          <input
+            id={budgetId}
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            value={budget}
+            onChange={(e) => setBudget(e.target.value.replace(/[^0-9]/g, ""))}
+          />
+        </div>
+
+        <div className="field">
+          <label htmlFor={addrId}>Delivery address</label>
+          <textarea
+            id={addrId}
+            rows={2}
+            autoComplete="street-address"
+            value={addressLine}
+            onChange={(e) => setAddressLine(e.target.value)}
+          />
+        </div>
+
+        <div style={{ display: "flex", gap: "0.6rem", justifyContent: "flex-end" }}>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={saving}>
+            {saving ? "Saving…" : "Save changes"}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
+}

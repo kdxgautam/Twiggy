@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     dataset_archive_sha256: str = (
         "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"
     )
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
 
 @lru_cache(maxsize=1)

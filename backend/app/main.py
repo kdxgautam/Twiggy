@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
@@ -141,6 +142,15 @@ def create_app(
     )
 
     register_error_handlers(app)
+    cors_list = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
+    if cors_list:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=cors_list,
+            allow_credentials=False,
+            allow_methods=["*"],
+            allow_headers=["Authorization", "Content-Type", "Accept"],
+        )
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(profile_router)
