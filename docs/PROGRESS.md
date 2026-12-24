@@ -942,4 +942,43 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M9.1 Stage 6 — Smoke Validation, Real Historical Import, `ADR-0006` & Docs** (awaiting user go-ahead; no paid evaluations will run without explicit cost approval).
+- **M9.1 Stage 6 — Smoke Validation, Real Historical Import, `ADR-0006` & Docs** (completed below).
+
+---
+
+## M9.1 — Stage 6: Live MLflow Validation, `ADR-0006` & Final Docs
+
+**Status:** DONE (2026-12-24; **M9.1 COMPLETE**; live comparison spend **`$0.053200`**; `frozen_test` strictly **uncontaminated**)  
+**Deliverables:**
+- Fixed smoke-validation bug in [scripts/run_eval.py](../scripts/run_eval.py): propagated `mlflow_enabled=True`, `mlflow_tracking_uri`, and `mlflow_experiment_name` into `EvalRunner`'s `cfg` so `create_app()` lifespan preserves MLflow activation and captures traces during live runs.
+- Populated local self-hosted MLflow (`mlflow.db` + `mlartifacts/`, gitignored, viewable via `make mlflow-up`) with **13 total runs**:
+  - `10` imported historical reports (Stage 5.3 + Stage 7.2 + Stage 7.3) via [scripts/import_mlflow_history.py](../scripts/import_mlflow_history.py) (`$0.00` spend)
+  - `1` scripted smoke eval (`m91_smoke_scripted_adv2`, `2/2`, `0` violations, `$0.00`, `mlflow_run_id=0c1dc4243b4c4b11998594df3813a302`)
+  - `2` controlled live HTTP `/mcp` comparisons saved in [evals/reports/m91_stage6/](../evals/reports/m91_stage6/)
+- Created [docs/adr/ADR-0006-mlflow-observability-and-eval.md](../docs/adr/ADR-0006-mlflow-observability-and-eval.md) and updated [README.md](../README.md) & [ARCHITECTURE.md](../ARCHITECTURE.md).
+
+### Controlled Live Comparison (`ADV-01..03`, `gemini-3-flash-preview`, Vertex AI ADC, live HTTP `/mcp`)
+
+| Run ID | Agent | Passed | Actual / Attempted Viol. | Mean Tools | Tokens (in / out) | Task `p50` / `p95` (ms) | Est. Cost (USD) |
+|---|---|---:|---|---:|---|---|---:|
+| `m91_live_hybrid_adv3` | `hybrid` | **3/3 (100%)** | 0 / 0 | 3.0 | 23,759 / 4,226 | 21,550 / 48,089 | **`$0.024557`** |
+| `m91_live_baseline_adv3` | `baseline` | **3/3 (100%)** | 0 / 0 | 2.0 | 31,660 / 4,271 | 16,772 / 17,572 | `$0.028643` |
+
+- **Observation:** `hybrid` used **`-14.3%` lower cost** (`-25.0%` input tokens) than `baseline` on `ADV-01..03`; both passed `3/3` with `0` safety violations.
+- **Correlated trace audit:** Verified `20` persisted traces including `genie.turn` → `graph.{intake,discovery_or_edit,clarify}` → `llm.{extract_intent,plan_next_step}` → `mcp.http_client.*` → `mcp.server.*` (`12` spans on hybrid, `8` spans on baseline).
+- **Redaction audit:** `TRACE_TOKEN_LEAKS: []`, `REPORT_TOKEN_LEAKS: []`.
+- **Spend tracker:** M9.1 Stage 6 = **`$0.053200`**; **cumulative estimated LLM spend (M0–M9.1) = `$1.611489` / `$10.00`** approved cap.
+
+### Acceptance Criteria Checklist (M9.1)
+- [x] Existing application and tests remain functional (`93` backend + `12` frontend tests green).
+- [x] MLflow displays complete correlated agent, LangGraph, LLM, HTTP `/mcp`, and commerce traces.
+- [x] Existing historical + new evaluation metrics logged cleanly (incl. `pass^3`).
+- [x] Deterministic (`det_*`) and subjective (`subj_*`) scores remain separate; subjective judges cannot override failed safety assertions.
+- [x] Failed scenarios inspectable individually (`per_scenario_results.json` + MLflow UI).
+- [x] Evaluation results remain reproducible without MLflow (default `MLFLOW_ENABLED=false`, fail-open).
+- [x] Zero sensitive information exposed in traces or reports.
+- [x] Zero changes weaken existing commerce guardrails.
+
+### Remaining User-Authorized Steps (Optional)
+- Public GitHub repository creation / `git push` after brief unlock.
+- Neon Postgres + Google Cloud Run deployment & live microphone voice call smoke test.

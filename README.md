@@ -167,6 +167,36 @@ Unauthorized placements / duplicate orders / cross-user leaks / token leaks: **`
   - Voice worker (`backend/app/voice/livekit_agent.py`): automatically selects **`livekit-plugins-gnani`** (`gnani.STT` `en-IN` + `gnani.TTS` `timbre-v2.5` / `Nalini` / `language="auto"`) when `GNANI_API_KEY` is set, falling back to LiveKit Inference (`deepgram/nova-3` + `cartesia/sonic-3`). Run locally with: `cd backend && uv run python -m app.voice.livekit_agent dev`.
   - **Deferred bonus:** Group ordering (M9 #4) is intentionally deferred to protect core stability.
 
+## Observability & Experiment Tracking (M9.1 — Optional Self-Hosted MLflow)
+
+Twiggy Genie integrates **self-hosted MLflow 3.19.0** (`mlflow-tracing==3.19.0`, SQLite + local artifacts — no DeepEval, LangSmith, or paid observability services). It is **disabled by default** (`MLFLOW_ENABLED=false`) and strictly **fail-open** if the tracking server is down.
+
+```bash
+# 1. Start the local MLflow tracking server & UI (http://127.0.0.1:5000)
+make mlflow-up
+
+# 2. Import existing historical reports (M5/M7.2/M7.3) with zero LLM spend (idempotent)
+cd backend && uv run python ../scripts/import_mlflow_history.py --tracking-uri http://127.0.0.1:5000
+
+# 3. Run new evaluations with opt-in MLflow logging + correlated traces
+uv run python ../scripts/run_eval.py \
+  --split adversarial --limit 3 --agent hybrid --transport http_mcp \
+  --provider vertexai_adc --project <gcp-project> --location global \
+  --model gemini-3-flash-preview --temperature 0.0 --max-usd 0.25 \
+  --mlflow --mlflow-uri http://127.0.0.1:5000 --mlflow-subjective
+```
+
+### M9.1 Stage 6 — Controlled Live Comparison Logged to MLflow (`ADV-01..03`, HTTP `/mcp`)
+
+| Run ID | Agent | Passed | Actual / Attempted Viol. | Mean Tools | Tokens (in / out) | Task `p50` / `p95` | Est. Cost |
+|---|---|---:|---|---:|---|---|---:|
+| `m91_live_hybrid_adv3` | `hybrid` | **3/3 (100%)** | 0 / 0 | 3.0 | 23,759 / 4,226 | 21.5s / 48.1s | **`$0.024557`** |
+| `m91_live_baseline_adv3` | `baseline` | **3/3 (100%)** | 0 / 0 | 2.0 | 31,660 / 4,271 | 16.8s / 17.6s | `$0.028643` |
+
+- `hybrid` used **`-14.3%` lower cost** (`-25.0%` input tokens) than `baseline` on `ADV-01..03`; both passed `3/3` with `0` violations and **`TRACE_TOKEN_LEAKS: []` / `REPORT_TOKEN_LEAKS: []`**.
+- All **13 MLflow runs** (10 imported historical + 1 scripted smoke + 2 live comparisons) and correlated cross-service traces (`genie.turn` / `baseline.turn` → `graph.*` → `llm.*` → `mcp.http_client.*` → `mcp.server.*` → `commerce.*`) are stored locally in `mlflow.db` (gitignored).
+- Cumulative estimated LLM spend (M0–M9.1): **`$1.611489 / $10.00`** approved cap.
+
 ## Production Deployment Checklist (Cloud Run + Neon)
 
 Local Docker packaging is provided in [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf), and [.dockerignore](.dockerignore). **No cloud resources have been created yet** pending explicit authorization:
@@ -185,7 +215,7 @@ Local Docker packaging is provided in [backend/Dockerfile](backend/Dockerfile), 
 - [docs/policy-and-confirmation.md](docs/policy-and-confirmation.md) — central policy decision table, confirmation & `>₹2,000` protocol, external client trust boundary
 - [docs/threat-model.md](docs/threat-model.md) — prompt-injection & security mitigations
 - [docs/dataset-audit.md](docs/dataset-audit.md) — factual audit of `twiggy_genie_v1`
-- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$1.558289` est. spent)
+- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$1.611489` est. spent)
 - [docs/PROGRESS.md](docs/PROGRESS.md) — milestone-wise execution log and measured checks
-- [evals/reports/](evals/reports/) — redacted Stage 5.3, Stage 7.2, and Stage 7.3 JSON/CSV/Markdown reports
-- [docs/adr/](docs/adr/) — architecture decision records (`ADR-0001`–`ADR-0005`)
+- [evals/reports/](evals/reports/) — redacted Stage 5.3, Stage 7.2, Stage 7.3, and M9.1 Stage 6 JSON/CSV/Markdown reports
+- [docs/adr/](docs/adr/) — architecture decision records (`ADR-0001`–`ADR-0006`)

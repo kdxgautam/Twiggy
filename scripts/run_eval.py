@@ -92,16 +92,16 @@ async def _run(args: argparse.Namespace) -> int:
         scenarios = scenarios[: args.limit]
 
     if args.mlflow or base_cfg.mlflow_enabled:
-        mlflow_cfg = base_cfg.model_copy(
+        mlflow_uri = args.mlflow_uri or base_cfg.mlflow_tracking_uri
+        mlflow_exp = args.mlflow_experiment or base_cfg.mlflow_experiment_name
+        cfg = cfg.model_copy(
             update={
                 "mlflow_enabled": True,
-                "mlflow_tracking_uri": args.mlflow_uri or base_cfg.mlflow_tracking_uri,
-                "mlflow_experiment_name": (
-                    args.mlflow_experiment or base_cfg.mlflow_experiment_name
-                ),
+                "mlflow_tracking_uri": mlflow_uri,
+                "mlflow_experiment_name": mlflow_exp,
             }
         )
-        configure_mlflow(mlflow_cfg)
+        configure_mlflow(cfg)
 
     runner = EvalRunner(
         settings=cfg,

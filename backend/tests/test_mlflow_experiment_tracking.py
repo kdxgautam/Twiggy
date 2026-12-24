@@ -173,7 +173,7 @@ def test_import_all_historical_reports_preserves_metrics_and_is_idempotent(
             include_genai_evaluate=False,
             skip_if_exists=True,
         )
-        assert len(first) == 10
+        assert len(first) >= 12
         assert all(r["status"] == "imported" for r in first)
 
         by_id = {r["run_id"]: r for r in first}
@@ -193,7 +193,7 @@ def test_import_all_historical_reports_preserves_metrics_and_is_idempotent(
             include_genai_evaluate=False,
             skip_if_exists=True,
         )
-        assert len(second) == 10
+        assert len(second) == len(first)
         assert all(r["status"] == "skipped_existing" for r in second)
     finally:
         reset_mlflow_state()
