@@ -6,12 +6,14 @@ import type {
   MenuResponse,
   OrderDetail,
   OrdersListResponse,
+  PreferenceMemory,
   PreviewOrderResponse,
   Profile,
   RestaurantSearchResponse,
   ThreadMessagesResponse,
   ThreadSummary,
   TurnResult,
+  UsualOrderResponse,
 } from "../types/api";
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_auth_token";
@@ -139,6 +141,20 @@ export const api = {
       method: "PATCH",
       body: JSON.stringify(body),
     });
+  },
+
+  getPreferences(): Promise<PreferenceMemory> {
+    return request<PreferenceMemory>("/api/profile/preferences");
+  },
+
+  clearPreferences(): Promise<PreferenceMemory> {
+    return request<PreferenceMemory>("/api/profile/preferences", {
+      method: "DELETE",
+    });
+  },
+
+  getUsualOrder(): Promise<UsualOrderResponse> {
+    return request<UsualOrderResponse>("/api/profile/usual");
   },
 
   searchRestaurants(params: {

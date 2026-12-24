@@ -94,6 +94,9 @@ class Profile(Base):
     profile_version: Mapped[int] = mapped_column(
         Integer, nullable=False, server_default=text("1")
     )
+    preference_memory_cleared_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

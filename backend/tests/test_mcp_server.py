@@ -47,7 +47,12 @@ EXTENDED_6 = {
     "get_profile",
     "approve_high_value_order",
 }
-ALL_14 = MANDATORY_8 | EXTENDED_6
+PREFERENCE_3 = {
+    "get_preference_memory",
+    "suggest_usual_order",
+    "clear_preference_memory",
+}
+ALL_14 = MANDATORY_8 | EXTENDED_6 | PREFERENCE_3
 
 
 @pytest.fixture(scope="module")

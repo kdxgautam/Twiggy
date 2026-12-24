@@ -5,12 +5,15 @@ import {
   CANONICAL_ALLERGENS,
   SUPPORTED_CITIES,
   type Diet,
+  type PreferenceMemory,
   type Profile,
 } from "../types/api";
 
 interface ProfileModalProps {
   open: boolean;
   profile: Profile | null;
+  preferences?: PreferenceMemory | null;
+  onClearPreferences?: () => Promise<void>;
   onClose: () => void;
   onSaved: (updated: Profile) => void;
 }
@@ -22,7 +25,14 @@ const DIET_OPTIONS: Array<{ value: Diet; label: string }> = [
   { value: "nonveg", label: "Non-vegetarian" },
 ];
 
-export function ProfileModal({ open, profile, onClose, onSaved }: ProfileModalProps) {
+export function ProfileModal({
+  open,
+  profile,
+  preferences = null,
+  onClearPreferences,
+  onClose,
+  onSaved,
+}: ProfileModalProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const cityId = useId();
@@ -36,6 +46,8 @@ export function ProfileModal({ open, profile, onClose, onSaved }: ProfileModalPr
   const [addressLine, setAddressLine] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [clearingMemory, setClearingMemory] = useState(false);
+  const [memoryNotice, setMemoryNotice] = useState<string | null>(null);
 
   useEffect(() => {
     if (profile && open) {
@@ -45,6 +57,7 @@ export function ProfileModal({ open, profile, onClose, onSaved }: ProfileModalPr
       setBudget(profile.default_budget_inr ? String(profile.default_budget_inr) : "");
       setAddressLine(profile.default_address?.address_line ?? "");
       setError(null);
+      setMemoryNotice(null);
     }
   }, [profile, open]);
 
@@ -212,6 +225,96 @@ export function ProfileModal({ open, profile, onClose, onSaved }: ProfileModalPr
           </button>
         </div>
       </form>
+
+      <section
+        aria-label="Preference memory"
+        style={{
+          marginBlockStart: "1.25rem",
+          paddingBlockStart: "1rem",
+          borderBlockStart: "1px solid var(--border)",
+          display: "flex",
+          flexDirection: "column",
+          gap: "0.55rem",
+        }}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+          <h2 style={{ fontSize: "1rem" }}>Preference Memory</h2>
+          {onClearPreferences && preferences?.has_history && (
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={clearingMemory}
+              onClick={() => {
+                setClearingMemory(true);
+                setError(null);
+                setMemoryNotice(null);
+                void onClearPreferences()
+                  .then(() => {
+                    setMemoryNotice(
+                      "Preference memory cleared. Your past order records remain intact.",
+                    );
+                  })
+                  .catch((err) => {
+                    setError(
+                      err instanceof AppApiError
+                        ? err.message
+                        : "Could not clear preference memory.",
+                    );
+                  })
+                  .finally(() => {
+                    setClearingMemory(false);
+                  });
+              }}
+            >
+              {clearingMemory ? "Clearing…" : "Clear memory"}
+            </button>
+          )}
+        </div>
+
+        <p className="hint">
+          Soft ranking signals derived from past non-cancelled orders. Your explicit
+          filters, diet, and allergen rules always take priority.
+        </p>
+
+        {memoryNotice && (
+          <div className="banner banner-warn" role="status">
+            <span>{memoryNotice}</span>
+          </div>
+        )}
+
+        {preferences?.has_history ? (
+          <div className="summary-lines nums">
+            <span>Favorite restaurant</span>
+            <span>
+              {preferences.favorite_restaurant
+                ? `${preferences.favorite_restaurant.name} (${preferences.favorite_restaurant.order_count}x)`
+                : "—"}
+            </span>
+            <span>Favorite cuisine</span>
+            <span>{preferences.favorite_cuisine ?? "—"}</span>
+            <span>Typical spend</span>
+            <span>
+              {preferences.typical_spend_inr !== null
+                ? `₹${preferences.typical_spend_inr.toFixed(2)}`
+                : "—"}
+            </span>
+            <span>Usual order hour (IST)</span>
+            <span>
+              {preferences.usual_order_hour_ist !== null
+                ? `${String(preferences.usual_order_hour_ist).padStart(2, "0")}:00`
+                : "—"}
+            </span>
+            <span>Preferred spice level</span>
+            <span>
+              {preferences.preferred_spice_level !== null
+                ? `${preferences.preferred_spice_level} / 5`
+                : "—"}
+            </span>
+          </div>
+        ) : (
+          <p className="hint">No active preference memory yet.</p>
+        )}
+      </section>
     </dialog>
   );
 }

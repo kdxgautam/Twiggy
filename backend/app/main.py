@@ -149,7 +149,7 @@ def create_app(
             allow_origins=cors_list,
             allow_credentials=False,
             allow_methods=["*"],
-            allow_headers=["Authorization", "Content-Type", "Accept"],
+            allow_headers=["Authorization", "Content-Type", "Accept", "Last-Event-ID"],
         )
     app.include_router(health_router)
     app.include_router(auth_router)

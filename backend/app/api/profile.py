@@ -11,7 +11,13 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_authenticated_principal, get_web_principal
 from app.auth.security import Principal
 from app.clock import Clock
+from app.config import Settings
 from app.db.session import get_db
+from app.profiles.preferences import (
+    clear_preference_memory,
+    compute_preference_memory,
+    suggest_usual_order,
+)
 from app.profiles.service import _UNSET, get_profile, serialize_profile, update_profile
 
 router = APIRouter(prefix="/api", tags=["profile"])
@@ -63,3 +69,37 @@ def patch_profile(
         **serialize_profile(profile, address),
         "invalidated_confirmations": invalidated,
     }
+
+
+@router.get("/profile/preferences")
+def read_preference_memory(
+    principal: Principal = Depends(get_authenticated_principal),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    return compute_preference_memory(db, user_id=principal.user_id).to_dict()
+
+
+@router.delete("/profile/preferences")
+def delete_preference_memory(
+    request: Request,
+    principal: Principal = Depends(get_authenticated_principal),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    clock: Clock = request.app.state.clock
+    return clear_preference_memory(db, user_id=principal.user_id, clock=clock)
+
+
+@router.get("/profile/usual")
+def read_usual_order(
+    request: Request,
+    principal: Principal = Depends(get_authenticated_principal),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    clock: Clock = request.app.state.clock
+    cfg: Settings = request.app.state.settings
+    return suggest_usual_order(
+        db,
+        user_id=principal.user_id,
+        clock=clock,
+        availability_mode=cfg.availability_mode,
+    )

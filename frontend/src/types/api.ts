@@ -350,3 +350,71 @@ export interface TurnResult {
   order_snapshot: OrderDetail | null;
   stopped_reason: string;
 }
+
+export interface PreferenceMemory {
+  has_history: boolean;
+  order_count: number;
+  favorite_restaurant: {
+    restaurant_id: string;
+    name: string;
+    cuisine: string;
+    city: string;
+    order_count: number;
+  } | null;
+  favorite_cuisine: string | null;
+  usual_order_hour_ist: number | null;
+  typical_spend_inr: number | null;
+  preferred_spice_level: number | null;
+  memory_cleared_at: string | null;
+}
+
+export interface UsualOrderItem {
+  dish_id: string;
+  name: string;
+  veg_type: "veg" | "egg" | "nonveg";
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price_inr: number;
+  suggested_quantity: number;
+  line_total_inr: number;
+  prep_minutes: number;
+  estimated_eta_minutes: number;
+}
+
+export interface UsualOrderSuggestion {
+  restaurant: {
+    restaurant_id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    open_hours: string;
+    is_open: boolean;
+  };
+  items: UsualOrderItem[];
+  skipped_items: Array<{
+    dish_id: string;
+    name: string;
+    reasons: string[];
+  }>;
+  estimated_subtotal_inr: number;
+  estimated_eta_minutes: number;
+  order_count_from_restaurant: number;
+}
+
+export interface UsualOrderResponse {
+  available: boolean;
+  reason: string | null;
+  auto_order: boolean;
+  requires_user_confirmation: boolean;
+  unsupported_allergens?: string[];
+  allergen_disclaimer: string;
+  suggestion: UsualOrderSuggestion | null;
+}
+
+export interface OrderSseEventPayload extends OrderEventEntry {
+  order_id: string;
+  order_number: string;
+  status: string;
+  cancellable: boolean;
+}

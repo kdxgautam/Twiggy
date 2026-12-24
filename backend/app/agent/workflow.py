@@ -60,7 +60,16 @@ _CART_MUTATION_TOOLS = frozenset(
 )
 
 PHASE_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
-    "DISCOVERY": frozenset({"search_restaurants", "get_menu", "view_cart", "get_profile"}),
+    "DISCOVERY": frozenset(
+        {
+            "search_restaurants",
+            "get_menu",
+            "view_cart",
+            "get_profile",
+            "get_preference_memory",
+            "suggest_usual_order",
+        }
+    ),
     "CART_EDIT": frozenset(
         {
             "add_to_cart",

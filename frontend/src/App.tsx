@@ -10,12 +10,14 @@ import { ChatWorkspace, type StreamingToolStatus } from "./components/ChatWorksp
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { Sidebar, type AppView } from "./components/Sidebar";
+import { useOrderLiveStream } from "./hooks/useOrderLiveStream";
 import type {
   CartSnapshot,
   HighValueApprovalResponse,
   PreviewOrderResponse,
   Profile,
   ToolTraceEntry,
+  UsualOrderResponse,
 } from "./types/api";
 
 export function App() {
@@ -34,6 +36,8 @@ export function App() {
   const [streamingTools, setStreamingTools] = useState<StreamingToolStatus[]>([]);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [lastTurnTraces, setLastTurnTraces] = useState<Record<string, ToolTraceEntry[]>>({});
+  const [usualOrder, setUsualOrder] = useState<UsualOrderResponse | null>(null);
+  const [usualLoading, setUsualLoading] = useState(false);
 
   const turnAbortRef = useRef<AbortController | null>(null);
   const navDrawerRef = useRef<HTMLDialogElement>(null);
@@ -53,6 +57,7 @@ export function App() {
     setStreamingTools([]);
     setSyncNotice(null);
     setLastTurnTraces({});
+    setUsualOrder(null);
     queryClient.clear();
   }
 
@@ -84,8 +89,19 @@ export function App() {
   const ordersQuery = useQuery({
     queryKey: ["orders"],
     queryFn: () => api.listOrders(),
-    enabled: Boolean(token) && view === "orders",
+    enabled: Boolean(token),
   });
+
+  const preferencesQuery = useQuery({
+    queryKey: ["preferences"],
+    queryFn: () => api.getPreferences(),
+    enabled: Boolean(token),
+  });
+
+  const { liveByOrderId, connectedIds } = useOrderLiveStream(
+    ordersQuery.data?.orders ?? [],
+    Boolean(token),
+  );
 
   const messagesQuery = useQuery({
     queryKey: ["thread-messages", activeThreadId],
@@ -374,6 +390,7 @@ export function App() {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["cart"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),
+        queryClient.invalidateQueries({ queryKey: ["preferences"] }),
       ]);
       setView("orders");
       cartDrawerRef.current?.close();
@@ -388,8 +405,69 @@ export function App() {
 
   async function handleCancelOrder(orderId: string) {
     await api.cancelOrder(orderId);
-    await queryClient.invalidateQueries({ queryKey: ["orders"] });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["orders"] }),
+      queryClient.invalidateQueries({ queryKey: ["preferences"] }),
+    ]);
   }
+
+  async function handleClearPreferences() {
+    const cleared = await api.clearPreferences();
+    queryClient.setQueryData(["preferences"], cleared);
+    setUsualOrder(null);
+    void queryClient.invalidateQueries({ queryKey: ["restaurants"] });
+  }
+
+  async function handleSuggestUsual() {
+    setUsualLoading(true);
+    setChatError(null);
+    try {
+      const res = await api.getUsualOrder();
+      setUsualOrder(res);
+    } catch (err) {
+      setChatError(
+        err instanceof AppApiError ? err.message : "Could not check usual order suggestion.",
+      );
+    } finally {
+      setUsualLoading(false);
+    }
+  }
+
+  async function handleAddUsualToCart() {
+    const suggestion = usualOrder?.suggestion;
+    if (!suggestion) return;
+    setCartError(null);
+    try {
+      let currentVersion = cartQuery.data?.cart_version;
+      for (let idx = 0; idx < suggestion.items.length; idx += 1) {
+        const item = suggestion.items[idx];
+        const updated = await api.addCartItem({
+          dish_id: item.dish_id,
+          quantity: item.suggested_quantity,
+          replace_cart: idx === 0,
+          expected_cart_version: currentVersion,
+        });
+        currentVersion = updated.cart_version;
+        queryClient.setQueryData(["cart"], updated);
+      }
+      setHvApproval(null);
+      setUsualOrder(null);
+      notifyIfManualEditInvalidatesAgentPreview();
+    } catch (err) {
+      setCartError(
+        err instanceof AppApiError ? `${err.code}: ${err.message}` : "Could not add usual items.",
+      );
+    }
+  }
+
+  const activeOrderRaw = (ordersQuery.data?.orders ?? []).find((o) => {
+    const current = liveByOrderId[o.order_id] ?? o;
+    return current.status !== "DELIVERED" && current.status !== "CANCELLED";
+  });
+  const activeOrder = activeOrderRaw
+    ? (liveByOrderId[activeOrderRaw.order_id] ?? activeOrderRaw)
+    : null;
+  const activeOrderLive = activeOrder ? Boolean(connectedIds[activeOrder.order_id]) : false;
 
   function handleProfileSaved(updated: Profile) {
     queryClient.setQueryData(["profile"], updated);
@@ -488,6 +566,15 @@ export function App() {
               streamingTools={streamingTools}
               syncNotice={syncNotice}
               error={chatError}
+              activeOrder={activeOrder}
+              activeOrderLive={activeOrderLive}
+              hasPreferenceHistory={Boolean(preferencesQuery.data?.has_history)}
+              usualOrder={usualOrder}
+              usualLoading={usualLoading}
+              onOpenOrders={() => setView("orders")}
+              onSuggestUsual={handleSuggestUsual}
+              onAddUsualToCart={handleAddUsualToCart}
+              onDismissUsual={() => setUsualOrder(null)}
               onSendMessage={handleSendMessage}
               onCancelTurn={handleCancelTurn}
             />
@@ -498,6 +585,8 @@ export function App() {
           {view === "orders" && (
             <OrdersPanel
               orders={ordersQuery.data?.orders ?? []}
+              liveByOrderId={liveByOrderId}
+              connectedIds={connectedIds}
               loading={ordersQuery.isLoading}
               error={ordersQuery.error ? "Failed to load orders." : null}
               onRefresh={() => void queryClient.invalidateQueries({ queryKey: ["orders"] })}
@@ -554,6 +643,8 @@ export function App() {
       <ProfileModal
         open={settingsOpen}
         profile={profileQuery.data ?? null}
+        preferences={preferencesQuery.data ?? null}
+        onClearPreferences={handleClearPreferences}
         onClose={() => setSettingsOpen(false)}
         onSaved={handleProfileSaved}
       />

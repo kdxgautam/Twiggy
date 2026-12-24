@@ -29,6 +29,9 @@ def score_dish(
     max_eta_minutes: int | None = None,
     spice_min: int | None = None,
     spice_max: int | None = None,
+    favorite_restaurant_id: str | None = None,
+    favorite_cuisine: str | None = None,
+    preferred_spice_level: int | None = None,
 ) -> tuple[float, list[str]]:
     """Return deterministic relevance score in [0, 1] and grounded reason codes."""
     reasons: list[str] = []
@@ -111,6 +114,30 @@ def score_dish(
         + WEIGHT_AFFORDABILITY * afford_score
         + WEIGHT_SPICE * spice_score
     )
+
+    # Soft, bounded bonus from preference memory (max +0.06). Explicit current
+    # filters always take precedence over historical preferences.
+    memory_bonus = 0.0
+    if favorite_restaurant_id is not None and restaurant.id == favorite_restaurant_id:
+        memory_bonus += 0.03
+        reasons.append("PAST_FAVORITE_RESTAURANT")
+    if (
+        favorite_cuisine is not None
+        and cuisine is None
+        and restaurant.cuisine.lower() == favorite_cuisine.lower()
+    ):
+        memory_bonus += 0.02
+        reasons.append("PAST_FAVORITE_CUISINE")
+    if (
+        preferred_spice_level is not None
+        and spice_min is None
+        and spice_max is None
+        and abs(dish.spice_level - preferred_spice_level) <= 1
+    ):
+        memory_bonus += 0.01
+        reasons.append("PAST_SPICE_PREFERENCE")
+
+    total = _clamp01(total + memory_bonus)
     return round(total, 4), sorted(set(reasons))
 
 

@@ -36,6 +36,11 @@ from app.config import Settings
 from app.errors import AppError
 from app.mcp.auth_middleware import MAX_MCP_BODY_BYTES
 from app.mcp.context import require_mcp_principal
+from app.profiles.preferences import (
+    clear_preference_memory,
+    compute_preference_memory,
+    suggest_usual_order,
+)
 from app.profiles.service import get_profile, serialize_profile
 
 DietLiteral = Literal["veg", "jain", "eggetarian", "nonveg"]
@@ -512,6 +517,53 @@ def create_mcp_server(
                 acknowledged_total_inr=acknowledged_total_inr,
                 approved_via="MCP_TOOL",
             )
+        )
+
+    @mcp.tool(
+        name="get_preference_memory",
+        description=(
+            "Read soft ordering preferences derived from the authenticated user's past "
+            "authorized non-cancelled orders. No PII is returned."
+        ),
+        annotations=_READ_ONLY,
+        structured_output=False,
+    )
+    def tool_get_preference_memory() -> CallToolResult:
+        return _call_domain(
+            lambda db, p: compute_preference_memory(db, user_id=p.user_id).to_dict()
+        )
+
+    @mcp.tool(
+        name="suggest_usual_order",
+        description=(
+            "Suggest the user's usual order with fresh availability, diet, allergen, "
+            "and price checks. Never modifies the cart or auto-orders."
+        ),
+        annotations=_READ_ONLY,
+        structured_output=False,
+    )
+    def tool_suggest_usual_order() -> CallToolResult:
+        return _call_domain(
+            lambda db, p: suggest_usual_order(
+                db,
+                user_id=p.user_id,
+                clock=clock,
+                availability_mode=settings.availability_mode,
+            )
+        )
+
+    @mcp.tool(
+        name="clear_preference_memory",
+        description=(
+            "Clear derived preference memory for the authenticated user without deleting "
+            "historical order records."
+        ),
+        annotations=_MUTATE_IDEMPOTENT,
+        structured_output=False,
+    )
+    def tool_clear_preference_memory() -> CallToolResult:
+        return _call_domain(
+            lambda db, p: clear_preference_memory(db, user_id=p.user_id, clock=clock)
         )
 
     return mcp

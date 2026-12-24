@@ -124,3 +124,88 @@ export async function streamThreadTurn(
     reader.releaseLock();
   }
 }
+
+export async function streamOrderEvents(
+  orderId: string,
+  options: {
+    afterSequence?: number;
+    pollIntervalMs?: number;
+    once?: boolean;
+    onFrame: (frame: SseFrame) => void;
+    signal?: AbortSignal;
+  },
+): Promise<void> {
+  const token = getStoredToken();
+  const headers = new Headers({
+    Accept: "text/event-stream",
+  });
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+  if (options.afterSequence && options.afterSequence > 0) {
+    headers.set("Last-Event-ID", String(options.afterSequence));
+  }
+
+  const params = new URLSearchParams();
+  if (options.pollIntervalMs && options.pollIntervalMs > 0) {
+    params.set("poll_interval_ms", String(options.pollIntervalMs));
+  }
+  if (options.once) {
+    params.set("once", "true");
+  }
+  const qs = params.toString();
+  const url = `${API_BASE}/api/orders/${encodeURIComponent(orderId)}/events${qs ? `?${qs}` : ""}`;
+
+  const res = await fetch(url, {
+    method: "GET",
+    headers,
+    signal: options.signal,
+  });
+
+  if (!res.ok) {
+    let payload: ApiErrorPayload | null = null;
+    try {
+      payload = (await res.json()) as ApiErrorPayload;
+    } catch {
+      payload = null;
+    }
+    const err = payload?.error;
+    throw new AppApiError(
+      err?.code ?? "ORDER_STREAM_FAILED",
+      err?.message ?? `Order stream request failed (${res.status}).`,
+      res.status,
+      Boolean(err?.retryable),
+      err?.details ?? {},
+    );
+  }
+
+  if (!res.body) {
+    throw new AppApiError("STREAM_UNSUPPORTED", "Streaming response body missing.", 500);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const { frames, remainder } = parseSseFrames(buffer);
+      buffer = remainder;
+      for (const frame of frames) {
+        options.onFrame(frame);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      const { frames } = parseSseFrames(`${buffer}\n\n`);
+      for (const frame of frames) {
+        options.onFrame(frame);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}

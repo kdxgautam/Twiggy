@@ -724,4 +724,46 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M8 — Live Tracking & Preference Memory (good-to-have)** (or proceed directly to **M10 — Production Readiness & Submission** if skipping optional M8/M9).
+- **M8 — Live Tracking & Preference Memory (good-to-have)** (completed below).
+
+---
+
+## M8 — Live Order Tracking SSE & Preference Memory (Gate M8)
+
+**Status:** DONE (2026-12-24; **Gate M8 COMPLETE**; `$0.00` additional LLM spend; `frozen_test` untouched)  
+**Deliverables:**
+- Database migration: [backend/migrations/versions/0002_preference_memory_cleared_at.py](../backend/migrations/versions/0002_preference_memory_cleared_at.py) (`revision = 0002_pref_memory_cleared_at`) adding `profiles.preference_memory_cleared_at` (`TIMESTAMPTZ NULL`); applied to both `twiggy_genie` and `twiggy_genie_test`
+- Durable order SSE stream: [backend/app/events/order_stream.py](../backend/app/events/order_stream.py) and `GET /api/orders/{order_id}/events` in [backend/app/api/orders.py](../backend/app/api/orders.py)
+  - Never holds a DB session open across async sleeps (Cloud Run / pool safe)
+  - Synchronous ownership/404 validation before starting SSE response
+  - Supports `after_sequence` query param and `Last-Event-ID` header resume; emits `order_snapshot` (fresh connect or stale cursor), `order_event` (incremental deltas), `terminal` (`DELIVERED` / `CANCELLED`), and `resync` (window elapsed)
+  - Added `"Last-Event-ID"` to `CORSMiddleware` `allow_headers` in [backend/app/main.py](../backend/app/main.py)
+- Preference memory & soft ranking: [backend/app/profiles/preferences.py](../backend/app/profiles/preferences.py), [backend/app/catalogue/ranking.py](../backend/app/catalogue/ranking.py), [backend/app/catalogue/service.py](../backend/app/catalogue/service.py)
+  - Derives favorite restaurant, favorite cuisine, usual IST order hour, median spend, and quantity-weighted spice preference from authorized non-cancelled orders after `preference_memory_cleared_at` (zero PII returned)
+  - Strictly soft bounded ranking bonus (max `+0.06`, clamped to `<= 1.0`); explicit current filters, diet, and allergens always win
+  - `suggest_usual_order` freshly re-checks availability, city, diet, canonical/unsupported allergens, and prices; always returns `auto_order: false` and `requires_user_confirmation: true`
+  - Clear memory endpoint (`DELETE /api/profile/preferences`) sets clear marker and logs `PREFERENCE_MEMORY_CLEARED` audit event without deleting historical orders
+- REST & MCP endpoints:
+  - `GET /api/profile/preferences`, `DELETE /api/profile/preferences`, `GET /api/profile/usual` in [backend/app/api/profile.py](../backend/app/api/profile.py)
+  - Added 3 MCP tools in [backend/app/mcp/server.py](../backend/app/mcp/server.py) (`get_preference_memory`, `suggest_usual_order`, `clear_preference_memory` — 17 total tools preserving all 8 mandatory + 6 extended)
+  - Added read-only `get_preference_memory` and `suggest_usual_order` to `PHASE_ALLOWED_TOOLS["DISCOVERY"]` in [backend/app/agent/workflow.py](../backend/app/agent/workflow.py) (`place_order` / `approve_high_value_order` remain strictly excluded)
+- Frontend live tracking & preference UI:
+  - Added `streamOrderEvents` in [frontend/src/api/sse.ts](../frontend/src/api/sse.ts), types in [frontend/src/types/api.ts](../frontend/src/types/api.ts), API methods in [frontend/src/api/client.ts](../frontend/src/api/client.ts)
+  - Added [frontend/src/hooks/useOrderLiveStream.ts](../frontend/src/hooks/useOrderLiveStream.ts) with sequence deduplication and `Last-Event-ID` reconnect
+  - Updated [frontend/src/components/OrdersPanel.tsx](../frontend/src/components/OrdersPanel.tsx) (live badge & real-time timeline), [frontend/src/components/ChatWorkspace.tsx](../frontend/src/components/ChatWorkspace.tsx) (compact active order live banner + `"Suggest my usual"` card with `"Add to cart"`), [frontend/src/components/ProfileModal.tsx](../frontend/src/components/ProfileModal.tsx) (Preference Memory display & `"Clear memory"`), and [frontend/src/App.tsx](../frontend/src/App.tsx)
+- Tests:
+  - [backend/tests/test_order_sse_stream.py](../backend/tests/test_order_sse_stream.py) (`3` tests: snapshot/resume/stale/terminal, cancelled terminal & cross-user 404 isolation, two-instance restart safety)
+  - [backend/tests/test_preference_memory.py](../backend/tests/test_preference_memory.py) (`2` tests: derivation/no-PII/soft ranking/explicit override/clear, usual-order fresh restriction & closed-restaurant & unsupported-allergen checks)
+  - [frontend/src/m8.test.tsx](../frontend/src/m8.test.tsx) (`3` tests: `streamOrderEvents` with `Last-Event-ID`, `applyOrderEvent` deduplication, `ProfileModal` preference memory & clear button)
+
+### Checks Actually Run & Exact Results
+
+- `uv run alembic upgrade head` (on both `twiggy_genie` and `twiggy_genie_test`) → exit `0` (`0001_initial_schema -> 0002_pref_memory_cleared_at`).
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 61 source files`).
+- `uv run pytest -v` → exit `0` (`76 passed, 2 warnings in 29.48s` — same 2 benign upstream notices).
+- `pnpm lint && pnpm test && pnpm build` (`frontend/`) → exit `0` (`tsc --noEmit` clean, `vitest run` **`10 passed (10)`**, Vite build `dist/assets/index-BI7DSlxW.js 334.72 kB`).
+
+### Next Stage
+
+- **M9 — Optional Bonuses** (Hinglish, LiveKit voice, time-of-day, group ordering) or **M10 — Production Readiness & Submission**.

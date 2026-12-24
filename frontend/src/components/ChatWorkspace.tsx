@@ -9,7 +9,13 @@ import {
   Square,
   Wrench,
 } from "lucide-react";
-import type { ChatMessageEntry, Profile, ToolTraceEntry } from "../types/api";
+import type {
+  ChatMessageEntry,
+  OrderDetail,
+  Profile,
+  ToolTraceEntry,
+  UsualOrderResponse,
+} from "../types/api";
 
 export interface StreamingToolStatus {
   tool_name: string;
@@ -28,6 +34,15 @@ interface ChatWorkspaceProps {
   streamingTools: StreamingToolStatus[];
   syncNotice: string | null;
   error: string | null;
+  activeOrder?: OrderDetail | null;
+  activeOrderLive?: boolean;
+  hasPreferenceHistory?: boolean;
+  usualOrder?: UsualOrderResponse | null;
+  usualLoading?: boolean;
+  onOpenOrders?: () => void;
+  onSuggestUsual?: () => Promise<void>;
+  onAddUsualToCart?: () => Promise<void>;
+  onDismissUsual?: () => void;
   onSendMessage: (message: string) => Promise<void>;
   onCancelTurn: () => void;
 }
@@ -43,6 +58,15 @@ export function ChatWorkspace({
   streamingTools,
   syncNotice,
   error,
+  activeOrder = null,
+  activeOrderLive = false,
+  hasPreferenceHistory = false,
+  usualOrder = null,
+  usualLoading = false,
+  onOpenOrders,
+  onSuggestUsual,
+  onAddUsualToCart,
+  onDismissUsual,
   onSendMessage,
   onCancelTurn,
 }: ChatWorkspaceProps) {
@@ -89,9 +113,113 @@ export function ChatWorkspace({
                 No {alg.replace("_", " ")}
               </span>
             ))}
+            {onSuggestUsual && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={usualLoading}
+                onClick={() => void onSuggestUsual()}
+              >
+                {usualLoading ? "Checking…" : "Suggest my usual"}
+              </button>
+            )}
           </div>
         )}
       </div>
+
+      {activeOrder && (
+        <div
+          className="banner banner-warn"
+          role="status"
+          aria-live="polite"
+          style={{
+            margin: "0.6rem 1.25rem 0",
+            justifyContent: "space-between",
+            alignItems: "center",
+            flexWrap: "wrap",
+          }}
+        >
+          <span className="nums">
+            {activeOrderLive && (
+              <span className="badge badge-brand" style={{ marginInlineEnd: "0.4rem" }}>
+                Live
+              </span>
+            )}
+            <strong>{activeOrder.order_number}</strong> · {activeOrder.restaurant.name} ·{" "}
+            <strong>{activeOrder.status}</strong>
+          </span>
+          {onOpenOrders && (
+            <button type="button" className="btn btn-sm" onClick={onOpenOrders}>
+              View timeline
+            </button>
+          )}
+        </div>
+      )}
+
+      {usualOrder && (
+        <div
+          className="card"
+          role="status"
+          aria-live="polite"
+          style={{ margin: "0.6rem 1.25rem 0" }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+            <h2 style={{ fontSize: "0.95rem" }}>
+              {usualOrder.available && usualOrder.suggestion
+                ? `Usual from ${usualOrder.suggestion.restaurant.name}`
+                : "Usual order suggestion"}
+            </h2>
+            {onDismissUsual && (
+              <button type="button" className="btn btn-sm" onClick={onDismissUsual}>
+                Dismiss
+              </button>
+            )}
+          </div>
+          {usualOrder.available && usualOrder.suggestion ? (
+            <>
+              <div className="summary-lines nums">
+                {usualOrder.suggestion.items.map((item) => (
+                  <span key={item.dish_id} style={{ display: "contents" }}>
+                    <span>
+                      {item.suggested_quantity}x {item.name}
+                    </span>
+                    <span>₹{item.line_total_inr.toFixed(2)}</span>
+                  </span>
+                ))}
+                <span className="summary-total">Estimated subtotal</span>
+                <span className="summary-total">
+                  ₹{usualOrder.suggestion.estimated_subtotal_inr.toFixed(2)}
+                </span>
+              </div>
+              {usualOrder.suggestion.skipped_items.length > 0 && (
+                <p className="hint">
+                  Skipped under current profile rules:{" "}
+                  {usualOrder.suggestion.skipped_items.map((s) => s.name).join(", ")}.
+                </p>
+              )}
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "0.5rem" }}>
+                <span className="hint">
+                  Freshly checked against current diet, allergens, and availability. Does
+                  not auto-order.
+                </span>
+                {onAddUsualToCart && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    onClick={() => void onAddUsualToCart()}
+                  >
+                    Add to cart
+                  </button>
+                )}
+              </div>
+            </>
+          ) : (
+            <p className="hint">
+              No usual suggestion available ({usualOrder.reason ?? "no history"}).
+            </p>
+          )}
+        </div>
+      )}
 
       <div className="chat-scroll" aria-live="polite" aria-relevant="additions">
         {syncNotice && (
@@ -123,6 +251,16 @@ export function ChatWorkspace({
               >
                 Suggest something
               </button>
+              {hasPreferenceHistory && onSuggestUsual && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={usualLoading}
+                  onClick={() => void onSuggestUsual()}
+                >
+                  Suggest my usual
+                </button>
+              )}
             </div>
           </div>
         )}

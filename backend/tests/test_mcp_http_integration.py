@@ -52,6 +52,9 @@ ALL_14_TOOLS = {
     "clear_cart",
     "get_profile",
     "approve_high_value_order",
+    "get_preference_memory",
+    "suggest_usual_order",
+    "clear_preference_memory",
 }
 
 

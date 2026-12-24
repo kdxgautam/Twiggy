@@ -30,6 +30,7 @@ from app.clock import Clock
 from app.db.models import Dish, DishAllergen, Restaurant
 from app.errors import AppError
 from app.profiles.normalization import CITY_CENTROIDS, normalize_city
+from app.profiles.preferences import compute_preference_memory
 from app.profiles.service import get_profile
 
 AvailabilityMode = Literal["challenge", "schedule"]
@@ -232,6 +233,10 @@ def search_restaurants(
         if profile.default_budget_paise is not None
         else None
     )
+    pref_memory = compute_preference_memory(db, user_id=user_id)
+    fav_rest_id = pref_memory.favorite_restaurant_id if pref_memory.has_history else None
+    fav_cuisine = pref_memory.favorite_cuisine if pref_memory.has_history else None
+    pref_spice = pref_memory.preferred_spice_level if pref_memory.has_history else None
     dish_ids = [dish.id for _rest, dish in rows]
     allergens_map = _load_allergens_by_dish(db, dish_ids)
 
@@ -271,6 +276,9 @@ def search_restaurants(
                 max_eta_minutes=max_eta_minutes,
                 spice_min=spice_min,
                 spice_max=spice_max,
+                favorite_restaurant_id=fav_rest_id,
+                favorite_cuisine=fav_cuisine,
+                preferred_spice_level=pref_spice,
             )
             scored_dishes.append((dish, eta, d_score, d_reasons))
 

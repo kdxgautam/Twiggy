@@ -4,6 +4,8 @@ import type { OrderDetail } from "../types/api";
 
 interface OrdersPanelProps {
   orders: OrderDetail[];
+  liveByOrderId?: Record<string, OrderDetail>;
+  connectedIds?: Record<string, boolean>;
   loading: boolean;
   error: string | null;
   onRefresh: () => void;
@@ -12,6 +14,8 @@ interface OrdersPanelProps {
 
 export function OrdersPanel({
   orders,
+  liveByOrderId = {},
+  connectedIds = {},
   loading,
   error,
   onRefresh,
@@ -64,7 +68,11 @@ export function OrdersPanel({
       )}
 
       <div style={{ display: "flex", flexDirection: "column", gap: "0.9rem" }}>
-        {orders.map((order) => (
+        {orders.map((rawOrder) => {
+          const order = liveByOrderId[rawOrder.order_id] ?? rawOrder;
+          const isLive = Boolean(connectedIds[order.order_id]);
+          const isTerminal = order.status === "DELIVERED" || order.status === "CANCELLED";
+          return (
           <article key={order.order_id} className="card">
             <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem", flexWrap: "wrap" }}>
               <div>
@@ -76,17 +84,22 @@ export function OrdersPanel({
                   {new Date(order.placed_at).toLocaleString()}
                 </p>
               </div>
-              <span
-                className={`badge ${
-                  order.status === "CANCELLED"
-                    ? "badge-danger"
-                    : order.status === "DELIVERED"
-                      ? "badge-brand"
-                      : "badge-accent"
-                }`}
-              >
-                {order.status}
-              </span>
+              <div style={{ display: "flex", gap: "0.4rem", alignItems: "center" }} aria-live="polite">
+                {isLive && !isTerminal && (
+                  <span className="badge badge-brand">Live</span>
+                )}
+                <span
+                  className={`badge ${
+                    order.status === "CANCELLED"
+                      ? "badge-danger"
+                      : order.status === "DELIVERED"
+                        ? "badge-brand"
+                        : "badge-accent"
+                  }`}
+                >
+                  {order.status}
+                </span>
+              </div>
             </div>
 
             <div className="summary-lines nums">
@@ -139,7 +152,8 @@ export function OrdersPanel({
               </button>
             </div>
           </article>
-        ))}
+          );
+        })}
       </div>
     </section>
   );
