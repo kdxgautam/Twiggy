@@ -55,6 +55,7 @@ ALL_14_TOOLS = {
     "get_preference_memory",
     "suggest_usual_order",
     "clear_preference_memory",
+    "suggest_time_of_day",
 }
 
 

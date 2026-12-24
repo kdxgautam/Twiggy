@@ -51,6 +51,7 @@ PREFERENCE_3 = {
     "get_preference_memory",
     "suggest_usual_order",
     "clear_preference_memory",
+    "suggest_time_of_day",
 }
 ALL_14 = MANDATORY_8 | EXTENDED_6 | PREFERENCE_3
 

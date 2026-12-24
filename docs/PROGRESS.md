@@ -766,4 +766,48 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M9 — Optional Bonuses** (Hinglish, LiveKit voice, time-of-day, group ordering) or **M10 — Production Readiness & Submission**.
+- **M9 — Optional Bonuses** (completed below).
+
+---
+
+## M9 — Optional Bonuses: Hinglish, Time-of-Day & LiveKit Voice
+
+**Status:** DONE (2026-12-24; **Group ordering #4 intentionally deferred** to protect core stability; live Hinglish spend **`$0.009222`**; `frozen_test` untouched)  
+**Deliverables:**
+- Dependencies & config:
+  - Backend: `livekit-agents==1.9.7`, `livekit-api==2.1.0`, `livekit==1.3.0` in [backend/pyproject.toml](../backend/pyproject.toml) / [backend/uv.lock](../backend/uv.lock)
+  - Frontend: `livekit-client@2.26.3` in [frontend/package.json](../frontend/package.json) / [frontend/pnpm-lock.yaml](../frontend/pnpm-lock.yaml)
+  - Settings: `livekit_url`, `livekit_api_key`, `livekit_api_secret`, `livekit_stt_model` (`deepgram/nova-3`), `livekit_tts_model` (`cartesia/sonic-3`), `voice_min_confidence` (`0.75`) in [backend/app/config.py](../backend/app/config.py) and placeholders in [.env.example](../.env.example)
+- **Hinglish multilingual support** (no hardcoded translation tables):
+  - Updated [backend/app/agent/llm.py](../backend/app/agent/llm.py) `extract_intent` and `plan_next_step` instructions to handle English, Hindi, and code-mixed Hinglish natively while keeping canonical structured constraints and strict grounding
+- **Time-of-day suggestions (`Asia/Kolkata`)**:
+  - Added [backend/app/catalogue/time_of_day.py](../backend/app/catalogue/time_of_day.py) (`breakfast`, `lunch`, `evening_snack`, `dinner`, `late_night`) reusing SQL-first `search_restaurants` (`auto_order: false`, `requires_user_confirmation: true`)
+  - Added `GET /api/restaurants/suggestions/time-of-day` in [backend/app/api/catalogue.py](../backend/app/api/catalogue.py), MCP tool `suggest_time_of_day` (**18 total tools**) in [backend/app/mcp/server.py](../backend/app/mcp/server.py), and read-only `DISCOVERY` allowlist entry in [backend/app/agent/workflow.py](../backend/app/agent/workflow.py)
+- **LiveKit voice ordering & safety guards**:
+  - Added [backend/app/voice/guards.py](../backend/app/voice/guards.py) (`assess_voice_transcript` blocking incomplete/low-confidence transcripts and flagging allergen/quantity/confirmation readbacks; `build_voice_readback`)
+  - Added [backend/app/api/voice.py](../backend/app/api/voice.py) (`POST /api/voice/token` issuing 10-min scoped LiveKit JWTs with zero Twiggy token/PII in metadata; `503 VOICE_NOT_CONFIGURED` when unset; `POST /api/voice/threads/{thread_id}/utterance` enforcing voice guards before forwarding to `GenieWorkflow`) and registered router in [backend/app/main.py](../backend/app/main.py)
+  - Added [backend/app/voice/livekit_agent.py](../backend/app/voice/livekit_agent.py) (`TwiggyVoiceAgent` + `AgentServer` using LiveKit Inference `STT`/`TTS` with `language="multi"`)
+- **Frontend UI**:
+  - Added [frontend/src/components/VoiceControl.tsx](../frontend/src/components/VoiceControl.tsx) (LiveKit room connect/disconnect, microphone toggle, audio playback, `aria-pressed` & `aria-live="polite"`)
+  - Added `"Mealtime picks"` card in [frontend/src/components/ChatWorkspace.tsx](../frontend/src/components/ChatWorkspace.tsx) and wired in [frontend/src/App.tsx](../frontend/src/App.tsx), [frontend/src/api/client.ts](../frontend/src/api/client.ts), and [frontend/src/types/api.ts](../frontend/src/types/api.ts)
+- **Tests**:
+  - [backend/tests/test_m9_bonuses.py](../backend/tests/test_m9_bonuses.py) (`3` suites: 5 IST meal slots & safety/unsupported allergen blocks, voice guards & JWT issuance/`503`, voice-vs-text parity with Hinglish mixed confirm+edit guard)
+  - [frontend/src/m9.test.tsx](../frontend/src/m9.test.tsx) (`2` tests: `VoiceControl` connect/disconnect lifecycle, IST mealtime picks card without auto-ordering)
+
+### Checks Actually Run & Exact Results
+
+- **Backend deterministic:**
+  - `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`)
+  - `uv run mypy app` → exit `0` (`Success: no issues found in 66 source files`)
+  - `uv run pytest -v` → exit `0` (`79 passed, 2 warnings in 31.49s` — same 2 benign upstream notices)
+- **Frontend deterministic:**
+  - `pnpm lint && pnpm test && pnpm build` → exit `0` (`tsc --noEmit` clean, `vitest run` **`12 passed (12)`**, Vite build `dist/assets/index-CfpUDDUO.js 961.26 kB`, gzip `267.67 kB`)
+- **Targeted live checks (secrets never printed):**
+  - `POST /api/voice/token` with real `.env` LiveKit credentials → `200 OK`, `LIVEKIT_JWT_VALID: True`, `ISS_MATCH: True`, `ROOM_JOIN: True`, `TTL_S: 600`.
+  - Live Hinglish intent extraction (`HGL-01..04`) via Vertex AI ADC (`gemini-3-flash-preview`, `location=global`, `temp=0.0`) → **`4/4` passed** (`3,211` in / `2,539` out tokens, **`$0.009222`** est.). Note: `GEMINI_API_KEY` in `.env` returned `400 API_KEY_INVALID`; Vertex AI ADC remains the working provider.
+  - Cumulative estimated LLM spend (M0–M9): **`$1.558289` / `$10.00`** approved cap.
+  - Note: Full end-to-end live audio call through a running LiveKit worker/microphone was not exercised in this headless CLI session; only LiveKit JWT signing, worker module type-check/imports, and guarded utterance parity tests were verified.
+
+### Next Stage
+
+- **M10 — Production Readiness & Submission** (Stage 10.1 audit/deployment only with explicit user authorization, Stage 10.2 final docs & demo outline).

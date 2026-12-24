@@ -418,3 +418,47 @@ export interface OrderSseEventPayload extends OrderEventEntry {
   status: string;
   cancellable: boolean;
 }
+
+export interface TimeOfDaySuggestionCard extends RestaurantCard {
+  meal_slot_match: boolean;
+}
+
+export interface TimeOfDayResponse {
+  meal_slot: string;
+  greeting: string;
+  local_time_ist: string;
+  timezone: string;
+  preferred_cuisines: string[];
+  auto_order: boolean;
+  requires_user_confirmation: boolean;
+  blocked_reason: string | null;
+  unsupported_allergens: string[];
+  allergen_disclaimer: string;
+  suggestions: TimeOfDaySuggestionCard[];
+}
+
+export interface VoiceTokenResponse {
+  url: string;
+  token: string;
+  room_name: string;
+  identity: string;
+  thread_id: string;
+  expires_in_seconds: number;
+}
+
+export interface VoiceUtteranceResponse {
+  committed: boolean;
+  guard_blocked: boolean;
+  voice_assessment: {
+    safe_to_commit: boolean;
+    reason: string | null;
+    requires_readback: boolean;
+    sanitized_text: string;
+    confidence: number | null;
+    is_final: boolean;
+  };
+  spoken_reply: string;
+  phase: string;
+  cart_snapshot: CartSnapshot | null;
+  turn_result: TurnResult | null;
+}

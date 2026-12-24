@@ -68,6 +68,7 @@ PHASE_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
             "get_profile",
             "get_preference_memory",
             "suggest_usual_order",
+            "suggest_time_of_day",
         }
     ),
     "CART_EDIT": frozenset(

@@ -13,9 +13,11 @@ import type {
   ChatMessageEntry,
   OrderDetail,
   Profile,
+  TimeOfDayResponse,
   ToolTraceEntry,
   UsualOrderResponse,
 } from "../types/api";
+import { VoiceControl } from "./VoiceControl";
 
 export interface StreamingToolStatus {
   tool_name: string;
@@ -39,10 +41,17 @@ interface ChatWorkspaceProps {
   hasPreferenceHistory?: boolean;
   usualOrder?: UsualOrderResponse | null;
   usualLoading?: boolean;
+  timeOfDay?: TimeOfDayResponse | null;
+  timeOfDayLoading?: boolean;
+  threadId?: string | null;
   onOpenOrders?: () => void;
   onSuggestUsual?: () => Promise<void>;
   onAddUsualToCart?: () => Promise<void>;
   onDismissUsual?: () => void;
+  onFetchTimeOfDay?: () => Promise<void>;
+  onDismissTimeOfDay?: () => void;
+  onQuickAddDish?: (dishId: string) => Promise<void>;
+  onVoiceSessionEnded?: () => void;
   onSendMessage: (message: string) => Promise<void>;
   onCancelTurn: () => void;
 }
@@ -63,10 +72,17 @@ export function ChatWorkspace({
   hasPreferenceHistory = false,
   usualOrder = null,
   usualLoading = false,
+  timeOfDay = null,
+  timeOfDayLoading = false,
+  threadId = null,
   onOpenOrders,
   onSuggestUsual,
   onAddUsualToCart,
   onDismissUsual,
+  onFetchTimeOfDay,
+  onDismissTimeOfDay,
+  onQuickAddDish,
+  onVoiceSessionEnded,
   onSendMessage,
   onCancelTurn,
 }: ChatWorkspaceProps) {
@@ -123,9 +139,81 @@ export function ChatWorkspace({
                 {usualLoading ? "Checking…" : "Suggest my usual"}
               </button>
             )}
+            {onFetchTimeOfDay && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={timeOfDayLoading}
+                onClick={() => void onFetchTimeOfDay()}
+              >
+                {timeOfDayLoading ? "Loading…" : "Mealtime picks"}
+              </button>
+            )}
+            <VoiceControl threadId={threadId} onSessionEnded={onVoiceSessionEnded} />
           </div>
         )}
       </div>
+
+      {timeOfDay && (
+        <div
+          className="card"
+          role="status"
+          aria-live="polite"
+          style={{ margin: "0.6rem 1.25rem 0" }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
+            <h2 style={{ fontSize: "0.95rem" }}>
+              {timeOfDay.meal_slot.replace("_", " ")} picks ({timeOfDay.timezone})
+            </h2>
+            {onDismissTimeOfDay && (
+              <button type="button" className="btn btn-sm" onClick={onDismissTimeOfDay}>
+                Dismiss
+              </button>
+            )}
+          </div>
+          <p className="hint">{timeOfDay.greeting}</p>
+          {timeOfDay.suggestions.length === 0 ? (
+            <p className="hint">
+              No eligible suggestions right now ({timeOfDay.blocked_reason ?? "none matched"}).
+            </p>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "0.45rem" }}>
+              {timeOfDay.suggestions.map((rest) => {
+                const topDish = rest.top_dishes[0];
+                return (
+                  <div
+                    key={rest.restaurant_id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "0.5rem",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <span className="nums">
+                      <strong>{rest.name}</strong> · {rest.cuisine} · ~{rest.estimated_eta_minutes}m
+                      {topDish ? ` · ${topDish.name} (₹${topDish.price_inr.toFixed(0)})` : ""}
+                    </span>
+                    {topDish && onQuickAddDish && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => void onQuickAddDish(topDish.dish_id)}
+                      >
+                        Add to cart
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <p className="hint">
+            Freshly filtered by your profile diet, allergens, and availability. Never auto-orders.
+          </p>
+        </div>
+      )}
 
       {activeOrder && (
         <div

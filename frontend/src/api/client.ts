@@ -12,8 +12,11 @@ import type {
   RestaurantSearchResponse,
   ThreadMessagesResponse,
   ThreadSummary,
+  TimeOfDayResponse,
   TurnResult,
   UsualOrderResponse,
+  VoiceTokenResponse,
+  VoiceUtteranceResponse,
 } from "../types/api";
 
 const TOKEN_STORAGE_KEY = "twiggy_genie_auth_token";
@@ -155,6 +158,37 @@ export const api = {
 
   getUsualOrder(): Promise<UsualOrderResponse> {
     return request<UsualOrderResponse>("/api/profile/usual");
+  },
+
+  getTimeOfDaySuggestions(limit = 5): Promise<TimeOfDayResponse> {
+    return request<TimeOfDayResponse>(
+      `/api/restaurants/suggestions/time-of-day?limit=${limit}`,
+    );
+  },
+
+  getVoiceToken(threadId?: string | null): Promise<VoiceTokenResponse> {
+    return request<VoiceTokenResponse>("/api/voice/token", {
+      method: "POST",
+      body: JSON.stringify({ thread_id: threadId ?? null }),
+    });
+  },
+
+  sendVoiceUtterance(
+    threadId: string,
+    body: {
+      transcript: string;
+      confidence?: number;
+      is_final?: boolean;
+      turn_id?: string;
+    },
+  ): Promise<VoiceUtteranceResponse> {
+    return request<VoiceUtteranceResponse>(
+      `/api/voice/threads/${encodeURIComponent(threadId)}/utterance`,
+      {
+        method: "POST",
+        body: JSON.stringify(body),
+      },
+    );
   },
 
   searchRestaurants(params: {

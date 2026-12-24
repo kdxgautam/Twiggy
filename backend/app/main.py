@@ -26,6 +26,7 @@ from app.api.checkout import router as checkout_router
 from app.api.health import router as health_router
 from app.api.orders import router as orders_router
 from app.api.profile import router as profile_router
+from app.api.voice import router as voice_router
 from app.auth.rate_limit import SlidingWindowRateLimiter
 from app.clock import Clock, SystemClock
 from app.config import Settings, get_settings
@@ -159,6 +160,7 @@ def create_app(
     app.include_router(checkout_router)
     app.include_router(orders_router)
     app.include_router(chat_router)
+    app.include_router(voice_router)
     # Register /mcp and /mcp/ directly with zero trailing-slash 307 redirect.
     app.router.routes.append(
         _ExactPathASGIRoute(frozenset({"/mcp", "/mcp/"}), mcp_authed_app)

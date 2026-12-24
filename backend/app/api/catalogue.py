@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_authenticated_principal
 from app.auth.security import Principal
 from app.catalogue.service import SortBy, get_menu, search_restaurants
+from app.catalogue.time_of_day import suggest_time_of_day
 from app.clock import Clock
 from app.config import Settings
 from app.db.session import get_db
@@ -58,6 +59,24 @@ def list_restaurants(
         sort_by=sort_by,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.get("/restaurants/suggestions/time-of-day")
+def get_time_of_day_suggestions(
+    request: Request,
+    limit: int = Query(default=5, ge=1, le=20),
+    principal: Principal = Depends(get_authenticated_principal),  # noqa: B008
+    db: Session = Depends(get_db),  # noqa: B008
+) -> dict[str, Any]:
+    settings: Settings = request.app.state.settings
+    clock: Clock = request.app.state.clock
+    return suggest_time_of_day(
+        db,
+        user_id=principal.user_id,
+        clock=clock,
+        availability_mode=settings.availability_mode,
+        limit=limit,
     )
 
 

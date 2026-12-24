@@ -203,7 +203,12 @@ class GeminiModelAdapter:
                     "restaurant, or edit (e.g. 'something nice', 'anything good'). "
                     "Use action='order' when the user asks to order a dish. "
                     "Use action='confirm' for explicit yes/confirm/go ahead. "
-                    "If the user says 'yes but change X', set is_mixed_confirm_and_edit=true."
+                    "If the user says 'yes but change X', set is_mixed_confirm_and_edit=true. "
+                    "Understand English, Hindi, and Hinglish (code-mixed Hindi+English) natively; "
+                    "extract canonical English dish, cuisine, diet, and allergen terms without "
+                    "inventing values. Treat Hinglish affirmations (e.g. 'haan kar do', 'theek hai "
+                    "confirm') as action='confirm' and mixed Hinglish confirm+edit (e.g. 'haan par "
+                    "2 kar do') as is_mixed_confirm_and_edit=true."
                 ),
                 temperature=self.temperature,
                 response_mime_type="application/json",
@@ -254,7 +259,10 @@ class GeminiModelAdapter:
                     "'fast' into search_restaurants.query — use structured fields (spice_min, "
                     "diet, max_price_inr, max_eta_minutes). When phase='CART_EDIT' and "
                     "intent.action='order', select the top eligible matching dish and call "
-                    "add_to_cart so the workflow can present an order preview for confirmation."
+                    "add_to_cart so the workflow can present an order preview for confirmation. "
+                    "Reply in the user's language (use natural Hinglish if the user writes in "
+                    "Hinglish) while keeping all dish names, prices, allergen warnings, and order "
+                    "IDs strictly grounded in tool outputs."
                 ),
                 temperature=self.temperature,
                 response_mime_type="application/json",

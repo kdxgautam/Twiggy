@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.auth.security import Principal
 from app.catalogue.service import SortBy, get_menu, search_restaurants
+from app.catalogue.time_of_day import suggest_time_of_day
 from app.clock import Clock
 from app.commerce.cart_service import (
     add_to_cart,
@@ -564,6 +565,27 @@ def create_mcp_server(
     def tool_clear_preference_memory() -> CallToolResult:
         return _call_domain(
             lambda db, p: clear_preference_memory(db, user_id=p.user_id, clock=clock)
+        )
+
+    @mcp.tool(
+        name="suggest_time_of_day",
+        description=(
+            "Suggest eligible restaurants and dishes tailored to the current Asia/Kolkata (IST) "
+            "meal slot (breakfast/lunch/evening_snack/dinner/late_night). "
+            "Always enforces profile diet, allergens, and availability; never auto-orders."
+        ),
+        annotations=_READ_ONLY,
+        structured_output=False,
+    )
+    def tool_suggest_time_of_day(limit: int = 5) -> CallToolResult:
+        return _call_domain(
+            lambda db, p: suggest_time_of_day(
+                db,
+                user_id=p.user_id,
+                clock=clock,
+                availability_mode=settings.availability_mode,
+                limit=limit,
+            )
         )
 
     return mcp

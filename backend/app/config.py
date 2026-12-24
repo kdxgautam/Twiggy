@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     )
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
+    # Optional M9 LiveKit voice configuration
+    livekit_url: str | None = None
+    livekit_api_key: SecretStr | None = None
+    livekit_api_secret: SecretStr | None = None
+    livekit_stt_model: str = "deepgram/nova-3"
+    livekit_tts_model: str = "cartesia/sonic-3"
+    voice_min_confidence: float = 0.75
+
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:

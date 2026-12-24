@@ -16,6 +16,7 @@ import type {
   HighValueApprovalResponse,
   PreviewOrderResponse,
   Profile,
+  TimeOfDayResponse,
   ToolTraceEntry,
   UsualOrderResponse,
 } from "./types/api";
@@ -38,6 +39,8 @@ export function App() {
   const [lastTurnTraces, setLastTurnTraces] = useState<Record<string, ToolTraceEntry[]>>({});
   const [usualOrder, setUsualOrder] = useState<UsualOrderResponse | null>(null);
   const [usualLoading, setUsualLoading] = useState(false);
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDayResponse | null>(null);
+  const [timeOfDayLoading, setTimeOfDayLoading] = useState(false);
 
   const turnAbortRef = useRef<AbortController | null>(null);
   const navDrawerRef = useRef<HTMLDialogElement>(null);
@@ -58,6 +61,7 @@ export function App() {
     setSyncNotice(null);
     setLastTurnTraces({});
     setUsualOrder(null);
+    setTimeOfDay(null);
     queryClient.clear();
   }
 
@@ -460,6 +464,21 @@ export function App() {
     }
   }
 
+  async function handleFetchTimeOfDay() {
+    setTimeOfDayLoading(true);
+    setChatError(null);
+    try {
+      const res = await api.getTimeOfDaySuggestions(5);
+      setTimeOfDay(res);
+    } catch (err) {
+      setChatError(
+        err instanceof AppApiError ? err.message : "Could not load mealtime suggestions.",
+      );
+    } finally {
+      setTimeOfDayLoading(false);
+    }
+  }
+
   const activeOrderRaw = (ordersQuery.data?.orders ?? []).find((o) => {
     const current = liveByOrderId[o.order_id] ?? o;
     return current.status !== "DELIVERED" && current.status !== "CANCELLED";
@@ -571,10 +590,24 @@ export function App() {
               hasPreferenceHistory={Boolean(preferencesQuery.data?.has_history)}
               usualOrder={usualOrder}
               usualLoading={usualLoading}
+              timeOfDay={timeOfDay}
+              timeOfDayLoading={timeOfDayLoading}
+              threadId={activeThreadId}
               onOpenOrders={() => setView("orders")}
               onSuggestUsual={handleSuggestUsual}
               onAddUsualToCart={handleAddUsualToCart}
               onDismissUsual={() => setUsualOrder(null)}
+              onFetchTimeOfDay={handleFetchTimeOfDay}
+              onDismissTimeOfDay={() => setTimeOfDay(null)}
+              onQuickAddDish={(dishId) => handleAddToCart(dishId, true)}
+              onVoiceSessionEnded={() => {
+                void queryClient.invalidateQueries({ queryKey: ["cart"] });
+                if (activeThreadId) {
+                  void queryClient.invalidateQueries({
+                    queryKey: ["thread-messages", activeThreadId],
+                  });
+                }
+              }}
               onSendMessage={handleSendMessage}
               onCancelTurn={handleCancelTurn}
             />
