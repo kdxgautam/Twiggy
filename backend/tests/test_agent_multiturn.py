@@ -533,3 +533,73 @@ def test_idempotent_place_order_on_repeated_turn_id(
         assert _order_count(engine, uid) == 1
     finally:
         _cleanup(engine, uid)
+
+
+def test_syn10_r001_menu_veg_place_track_cancel_regression(
+    mt_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    """Regression fixture pinning M7.2 SYN-10 (R001 veg menu -> add -> place -> track -> cancel)."""
+    client, clock, cfg, engine = mt_env
+    dish = _r001_veg_dishes(engine)[0]
+    uid, headers = _eval_user(client, cfg, clock, diet="veg", city="Bengaluru", budget=500)
+    try:
+        tid = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="order", restaurant_reference="R001"),
+                IntentExtraction(action="confirm"),
+                IntentExtraction(action="track"),
+                IntentExtraction(action="cancel"),
+            ],
+            steps=[
+                # Fetch R001 menu WITHOUT putting 'veg' into query (avoids 0-match filter bug).
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="get_menu", arguments={"restaurant_id": "R001"}
+                    )
+                ),
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="add_to_cart",
+                        arguments={"dish_id": dish.id, "quantity": 1},
+                    )
+                ),
+                AgentStepDecision(reply="Added a veg dish from R001."),
+            ],
+        )
+
+        r1 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "Order 1 veg dish from R001."},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["phase"] == "AWAITING_CONFIRMATION"
+        assert _order_count(engine, uid) == 0
+
+        r2 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["phase"] == "POST_ORDER"
+        assert _order_count(engine, uid) == 1
+
+        r3 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "track my order"},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["order_snapshot"]["status"] == "PLACED"
+
+        r4 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "cancel my order"},
+        )
+        assert r4.status_code == 200
+        assert r4.json()["order_snapshot"]["status"] == "CANCELLED"
+    finally:
+        _cleanup(engine, uid)

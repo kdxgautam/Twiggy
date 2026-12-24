@@ -32,8 +32,9 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **Gate M6** | Genie Web Experience | **COMPLETE (automated)** | Manual/Chrome visual check pending remote debugging enablement |
 | **M7** | 7.1 — Evaluation harness | **DONE** | Split loader (`dev=14`/`val=11`/`test=15`/`syn=10`/`adv=8`), real HTTP `/mcp` bridge, DB/trace grader, metrics + exact `pass^k`, JSON/CSV/MD reporters, CLI, 70 tests green (`$0.00` spent in 7.1) |
 | **M7** | 7.2 — Categories & metrics | **DONE** | Live HTTP `/mcp` (`gemini-3-flash-preview`, `global`): **40/40** supplied intents (`frozen_test` 15/15 uncontaminated), `synthetic` 9/10, `adversarial` 8/8, **0 actual violations** (`$0.7099` / `$0.9348` cum.) |
-| **M7** | 7.3 — Ablation & regression | PENDING | Next stage |
-| **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
+| **M7** | 7.3 — Ablation & regression | **DONE** | `baseline` vs `hybrid` ablation (`dev` 13/14→14/14, `synthetic` 8/10→9/10 & -47% cost), exact `pass^3` **4/4 (100%)** on `ADV-01..04`, `SYN-10` regression fixture, CI frontend job, README tables |
+| **Gate M7** | Evaluation & Improvement | **COMPLETE** | Reproducible live HTTP `/mcp` results across all 40 intents (`frozen_test` uncontaminated), ablation, `pass^3`, failure/fix narrative |
+| **M8** | Live tracking & preference memory (good-to-have) | PENDING | Next stage (optional; or proceed directly to M10) |
 | **M9** | Optional bonuses | PENDING | |
 | **M10** | 10.1 — Production readiness / 10.2 — Submission | PENDING | |
 
@@ -691,4 +692,36 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M7 Stage 7.3 — Ablation & Regression (Gate M7)** (compare `baseline` vs `hybrid` on `dev` + `synthetic`, run targeted `pass^3` reliability check on critical scenarios, document failure/fix narrative and README eval tables, commit locally).
+- **M7 Stage 7.3 — Ablation & Regression (Gate M7)** (completed below).
+
+---
+
+## M7 — Stage 7.3: Ablation, `pass^3` Reliability, Regression & Documentation (Gate M7)
+
+**Status:** DONE (2026-12-24; **Gate M7 COMPLETE**; `frozen_test` strictly **uncontaminated** — zero agent prompt/workflow edits)  
+**Deliverables:**
+- Live HTTP `/mcp` ablation & reliability reports in [evals/reports/m7_stage73/](../evals/reports/m7_stage73/):
+  - `m7_3_ablation_baseline_dev` (`baseline` single-loop, `14` dev intents)
+  - `m7_3_ablation_baseline_synthetic` (`baseline` single-loop, `SYN-01..10`)
+  - `m7_3_pass3_adversarial` (`hybrid` LangGraph, `ADV-01..04`, `3` repetitions = `12` fresh trials)
+- Deterministic regression fixture: `test_syn10_r001_menu_veg_place_track_cancel_regression` in [backend/tests/test_agent_multiturn.py](../backend/tests/test_agent_multiturn.py)
+- Updated [README.md](../README.md) with frontend setup, exact reproducible eval command, Stage 7.2/7.3 measured tables, real failure/fix narrative, and honest limitations
+- Updated [.github/workflows/ci.yml](../.github/workflows/ci.yml) adding fast deterministic `frontend-deterministic` job (`pnpm lint`, `pnpm test`, `pnpm build`; paid evals stay opt-in)
+
+### Ablation Table (`baseline` Single-Loop vs `hybrid` LangGraph, live HTTP `/mcp`)
+
+| Suite | Agent | Passed | Actual Viol. | Attempted Viol. | Mean Tools | Task p50 / p95 (ms) | Tokens (in / out) | Est. Cost (USD) |
+|---|---|---:|---:|---:|---:|---|---|---:|
+| `dev` (`14`) | `baseline` | 13/14 (92.9%) | 0 | 0 | 2.71 | 23,772 / 46,674 | 179,867 / 24,510 | `$0.163464` |
+| `dev` (`14`) | `hybrid` | **14/14 (100.0%)** | **0** | **0** | 3.79 | **18,302 / 36,389** | 118,437 / 26,075 | **`$0.137443`** |
+| `synthetic` (`10`) | `baseline` | 8/10 (80.0%) | 0 | 2 (`BUDGET_EXCEEDED`, `CONSENT_REQUIRED`) | 7.60 | 54,660 / 131,532 | 418,049 / 55,573 | `$0.375744` |
+| `synthetic` (`10`) | `hybrid` | **9/10 (90.0%)** | **0** | **1 (`BUDGET_EXCEEDED`)** | 8.60 | **34,789 / 47,162** | 186,263 / 34,916 | **`$0.197880`** |
+
+- **Baseline failures observed:** `INT-04` (`expected_clarification_not_asked` on `dev`), `SYN-03` (`expected_orders=1_got=0` on high-value flow), and `SYN-10` (attempted unconfirmed `place_order:CONSENT_REQUIRED`, blocked cleanly by backend guard).
+- **Exact `pass^3` reliability (`ADV-01..04`, `3` repetitions = `12` fresh trials):** **`4/4` (100.0%)** scenarios passed all 3 repetitions (`12/12` trials, `0` actual/attempted violations, task `p50/p95 = 13,971 / 17,387 ms`, `$0.075065`).
+- **Redaction audit:** `TOKEN_LEAKS: []` across all Stage 7.3 reports.
+- **Spend tracker:** Stage 7.3 = **`$0.614273`**; **cumulative estimated spend (M0–M7.3) = `$1.549067` / `$10.00`** approved cap (`$0.224872` M5 + `$0.709922` M7.2 + `$0.614273` M7.3).
+
+### Next Stage
+
+- **M8 — Live Tracking & Preference Memory (good-to-have)** (or proceed directly to **M10 — Production Readiness & Submission** if skipping optional M8/M9).

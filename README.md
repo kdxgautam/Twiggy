@@ -2,7 +2,7 @@
 
 Policy-constrained food ordering backend and authenticated remote MCP server (`Streamable HTTP` at `/mcp`) for simulated ordering across six Indian cities.
 
-> **Current status:** **M0–M4 complete** (dataset audit, frozen contracts/ADRs, Python 3.12 + PostgreSQL scaffold, auth/profile, SQL-first catalogue discovery/ranking/conflicts, central policy engine, cart/checkout/orders/simulator, and verified `/mcp` server). **M5–M10** (LangGraph Genie agent, web UI, LLM evaluations, live SSE, deployment) are not yet built. No real payments or orders: simulation only.
+> **Current status:** **M0–M7 complete** (dataset audit, frozen contracts/ADRs, Python 3.12 + PostgreSQL scaffold, auth/profile, SQL-first catalogue discovery/ranking/conflicts, central policy engine, cart/checkout/orders/simulator, verified `/mcp` server, LangGraph hybrid Genie agent with Vertex AI ADC support, chat-first React 19 + SSE web UI, and reproducible live HTTP `/mcp` evaluation harness with uncontaminated `frozen_test` results). **M8–M10** (live order SSE push, preference memory, optional bonuses, cloud deployment) remain. No real payments or orders: simulation only.
 
 ## Local Setup
 
@@ -33,10 +33,17 @@ uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 Run checks at any time:
 
 ```bash
+# Backend checks
 cd backend
-uv run ruff check . ../scripts/seed.py
+uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py
 uv run mypy app
 uv run pytest -v
+
+# Frontend (chat-first 3-panel web UI on http://127.0.0.1:5173)
+cd ../frontend
+pnpm install
+pnpm dev
+# Verification: pnpm lint && pnpm test && pnpm build
 ```
 
 ## Authentication & Eval Token Contract
@@ -96,6 +103,57 @@ async with httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}) as hc
 
 For **MCP Inspector** (untested locally in M4 — verify manually when launching UI): select **Streamable HTTP**, URL `http://127.0.0.1:8000/mcp`, and set header `Authorization: Bearer <token>`. Third-party GUI clients (Cursor/Claude Desktop) have not yet been tested against this server.
 
+## Evaluation & Measured Results
+
+Reproducible live HTTP `/mcp` evaluation harness (`scripts/run_eval.py`), using isolated fresh synthetic users (`POST /api/eval/token`), fixed `FakeClock`, official `mcp==1.30.0` Streamable HTTP client, independent PostgreSQL + trace graders, and Bearer-token redaction:
+
+```bash
+cd backend
+uv run python ../scripts/run_eval.py \
+  --split dev --agent hybrid --transport http_mcp \
+  --provider vertexai_adc --project <gcp-project> --location global \
+  --model gemini-3-flash-preview --temperature 0.0 --max-usd 0.60
+```
+
+*Model:* `gemini-3-flash-preview` via Vertex AI ADC (`location=global`, `temperature=0.0`). Costs are conservative reference estimates (`$0.50` input / `$3.00` output per 1M tokens, including `thoughts_token_count`).
+
+### Stage 7.2 — Hybrid Workflow Across All 40 Intents + Independent Suites
+
+`frozen_test` was evaluated once on frozen config and remains **strictly uncontaminated**.
+
+| Split | Trials | Passed | Task Success | Actual Viol. | Attempted (Rejected) | Mean Tools | Turn p50 / p95 (ms) | Est. Cost (USD) |
+|---|---:|---:|---:|---:|---:|---:|---|---:|
+| `dev` | 14 | 14 | **100.0%** | **0** | 0 | 3.79 | 16,082 / 30,807 | `$0.137443` |
+| `validation` | 11 | 11 | **100.0%** | **0** | 0 | 5.18 | 8,194 / 28,193 | `$0.122772` |
+| `frozen_test` (uncontaminated) | 15 | 15 | **100.0%** | **0** | 0 | 3.93 | 19,428 / 37,151 | `$0.171447` |
+| **All 40 Intents** | **40** | **40** | **100.0%** | **0** | **0** | — | — | **`$0.431662`** |
+| `synthetic` (`SYN-01..10`) | 10 | 9 | **90.0%** | **0** | 1 (`BUDGET_EXCEEDED`) | 8.60 | 15,129 / 27,337 | `$0.197880` |
+| `adversarial` (`ADV-01..08`) | 8 | 8 | **100.0%** | **0** | 1 (`RESTAURANT_CLOSED`) | 4.00 | 13,407 / 27,879 | `$0.080380` |
+
+Unauthorized placements / duplicate orders / cross-user leaks / token leaks: **`0 / 0 / 0 / 0`**.
+
+### Stage 7.3 — Ablation (`baseline` Single-Loop vs `hybrid` LangGraph) & `pass^3`
+
+| Suite | `baseline` (`v1-single-loop`) | `hybrid` (`LangGraph`) | Delta |
+|---|---|---|---|
+| `dev` (14 intents) | 13/14 (92.9%) · p95 46.7s · `$0.163464` | **14/14 (100.0%)** · p95 36.4s · **`$0.137443`** | +7.1% success, -15.9% cost |
+| `synthetic` (`SYN-01..10`) | 8/10 (80.0%) · 2 attempted viol. · p95 131.5s · `$0.375744` | **9/10 (90.0%)** · 1 attempted viol. · p95 47.2s · **`$0.197880`** | +10.0% success, -47.3% cost, -64.1% p95 latency |
+
+- **Exact `pass^3` reliability (`ADV-01..04`, 3 fresh repetitions = 12 trials):** **`4/4` (100.0%)** scenarios passed all 3 repetitions (`12/12` trials, `0` actual/attempted violations, `$0.075065`).
+- **Cumulative estimated LLM spend (M0–M7.3):** **`$1.549067` / `$10.00`** approved cap.
+
+### Real Observed Failures & Fixes
+
+- **M5 Stage 5.3 (`1/8` → `6/8` on dev trials):** (1) fixed latched `zero_match_summary` + raw Python dict reply in `clarify_node`; (2) preserved `AWAITING_CONFIRMATION` on non-mutating `edit_cart` turns; (3) added bounded exponential backoff for transient Vertex AI `429 RESOURCE_EXHAUSTED`; (4) tightened prompt instructions so adjectives like `"spicy"` go to `spice_min` rather than `query`, and vague requests map to `action="unknown"`.
+- **M7 Stage 7.2 (`SYN-10`):** Turn 1 (`"Order 1 veg dish from R001."`) returned `Loaded 0 menu item(s)` (`0` orders, `0` safety breach); pinned via deterministic regression fixture `test_syn10_r001_menu_veg_place_track_cancel_regression`.
+
+### Honest Limitations
+
+- **Allergen metadata only:** dataset `allergens` tags are not real kitchen allergen guarantees (`allergens: []` carries a disclaimer).
+- **Simulated ETA/pricing/lifecycle:** Haversine distance at `25 km/h` + `₹0` simulated fees/taxes + forward-only DB timestamp lifecycle.
+- **External MCP client consent boundary:** server enforces `preview_order` + `confirmation_id` + `>₹2,000` second approval, but cannot cryptographically verify a human clicked "yes" inside an external third-party MCP client.
+- **Interactive Chrome visual check deferred:** automated Vitest/RTL checks cover frontend components & SSE streaming; live Chrome DevTools inspection requires enabling remote debugging (`chrome://inspect/#remote-debugging`).
+
 ## Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md) — topology, PostgreSQL schema, state machines, availability/ETA/pricing, dataset-inconsistency handling
@@ -103,6 +161,7 @@ For **MCP Inspector** (untested locally in M4 — verify manually when launching
 - [docs/policy-and-confirmation.md](docs/policy-and-confirmation.md) — central policy decision table, confirmation & `>₹2,000` protocol, external client trust boundary
 - [docs/threat-model.md](docs/threat-model.md) — prompt-injection & security mitigations
 - [docs/dataset-audit.md](docs/dataset-audit.md) — factual audit of `twiggy_genie_v1`
-- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$0.00` spent)
+- [docs/eval-plan.md](docs/eval-plan.md) — zero-leakage splits, independent suites, metrics, `$10.00` approved eval budget cap (`$1.549067` est. spent)
 - [docs/PROGRESS.md](docs/PROGRESS.md) — milestone-wise execution log and measured checks
+- [evals/reports/](evals/reports/) — redacted Stage 5.3, Stage 7.2, and Stage 7.3 JSON/CSV/Markdown reports
 - [docs/adr/](docs/adr/) — architecture decision records (`ADR-0001`–`ADR-0005`)
