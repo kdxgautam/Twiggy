@@ -917,4 +917,29 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M9.1 Stage 5 — Experiment Tracking & Historical Artifact Import** (awaiting user go-ahead).
+- **M9.1 Stage 5 — Experiment Tracking & Historical Artifact Import** (completed below).
+
+---
+
+## M9.1 — Stage 5: Experiment Tracking & Historical Import
+
+**Status:** DONE (2026-12-24; `$0.00` LLM spend; Stage 6 smoke validation & final docs NOT started yet)  
+**Deliverables:**
+- MLflow experiment tracker & idempotent historical report importer: [backend/app/evals/mlflow_tracking.py](../backend/app/evals/mlflow_tracking.py):
+  - `log_eval_run_to_mlflow()` logs full run params (`git_commit`, `archive_sha256`, `intents_json_sha256`, `split_manifest_version`, `model_id`, `temperature`, `prompt_version`, `tool_schemas_sha256`, `agent_mode`, `transport`, `repetitions`, `seed`), tags (`scenario_categories`), all summary metrics (incl. `pass_3_rate` / `pass_5_rate`, `clarification_precision`, `clarification_recall`, `turn_latency_p50/p95`, `task_latency_p50/p95`, `cost_per_success_usd`), redacted `per_scenario_results.json` table (with `trace_ids`), report artifacts, and optional `run_mlflow_genai_evaluation()`.
+  - `parse_historical_eval_report()` parses both M7 (`metadata`/`summary`/`trials`) and legacy M5 (`results`/`total_usage`) JSON formats without re-running paid LLM calls.
+  - `import_historical_eval_report()` / `import_all_historical_reports()` are strictly idempotent (skip existing runs by `tags.run_id` + `tags.imported_historical='true'`).
+- CLI integration:
+  - Added opt-in flags (`--mlflow`, `--mlflow-uri`, `--mlflow-experiment`, `--mlflow-subjective`) to [scripts/run_eval.py](../scripts/run_eval.py) — evals remain 100% reproducible without MLflow.
+  - Added zero-cost [scripts/import_mlflow_history.py](../scripts/import_mlflow_history.py) CLI to populate local self-hosted MLflow with all existing `evals/reports/` runs.
+- Tests: [backend/tests/test_mlflow_experiment_tracking.py](../backend/tests/test_mlflow_experiment_tracking.py) (`3` tests: inactive no-op, full params/metrics/`pass_3_rate`/table artifact logging, and real 10-report historical import + idempotent re-run skip).
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py ../scripts/import_mlflow_history.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 72 source files`).
+- `uv run pytest -v` → exit `0` (**`93 passed, 13 warnings in 42.19s`** — 2 benign Alembic/PyJWT notices + 11 benign upstream MLflow/Pandas4 deprecation notices).
+
+### Next Stage
+
+- **M9.1 Stage 6 — Smoke Validation, Real Historical Import, `ADR-0006` & Docs** (awaiting user go-ahead; no paid evaluations will run without explicit cost approval).

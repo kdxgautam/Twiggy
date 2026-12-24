@@ -26,8 +26,10 @@ from app.agent.llm import (  # noqa: E402
 from app.config import Settings  # noqa: E402
 from app.evals.loader import load_split_scenarios  # noqa: E402
 from app.evals.metrics import write_eval_artifacts  # noqa: E402
+from app.evals.mlflow_tracking import log_eval_run_to_mlflow  # noqa: E402
 from app.evals.runner import EvalRunner  # noqa: E402
 from app.evals.schema import EvalScenarioSpec  # noqa: E402
+from app.observability.mlflow_setup import configure_mlflow  # noqa: E402
 
 
 def _prefer_ipv4() -> None:
@@ -89,6 +91,18 @@ async def _run(args: argparse.Namespace) -> int:
     if args.limit is not None and args.limit > 0:
         scenarios = scenarios[: args.limit]
 
+    if args.mlflow or base_cfg.mlflow_enabled:
+        mlflow_cfg = base_cfg.model_copy(
+            update={
+                "mlflow_enabled": True,
+                "mlflow_tracking_uri": args.mlflow_uri or base_cfg.mlflow_tracking_uri,
+                "mlflow_experiment_name": (
+                    args.mlflow_experiment or base_cfg.mlflow_experiment_name
+                ),
+            }
+        )
+        configure_mlflow(mlflow_cfg)
+
     runner = EvalRunner(
         settings=cfg,
         model_adapter_factory=_make_adapter_factory(args, cfg),
@@ -114,13 +128,22 @@ async def _run(args: argparse.Namespace) -> int:
         summary=summary,
         trials=trials,
     )
+    mlflow_run_id = log_eval_run_to_mlflow(
+        metadata=metadata,
+        summary=summary,
+        trials=trials,
+        artifact_paths=paths,
+        include_genai_evaluate=True,
+        include_subjective=args.mlflow_subjective,
+    )
+    mlflow_note = f" mlflow_run_id={mlflow_run_id}" if mlflow_run_id else ""
     print(
         f"EVAL DONE run_id={metadata.run_id} split={args.split} "
         f"passed={summary.passed_trials}/{summary.total_trials} "
         f"actual_viol={summary.actual_violation_trials} "
         f"attempted_viol={summary.attempted_violation_trials} "
         f"cost=${summary.total_estimated_cost_usd:.6f} "
-        f"artifacts={paths['json']}"
+        f"artifacts={paths['json']}{mlflow_note}"
     )
     return 0
 
@@ -150,6 +173,10 @@ def main() -> int:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--allow-ipv6", action="store_true")
+    parser.add_argument("--mlflow", action="store_true")
+    parser.add_argument("--mlflow-uri", default=None)
+    parser.add_argument("--mlflow-experiment", default=None)
+    parser.add_argument("--mlflow-subjective", action="store_true")
     parser.add_argument("--output-dir", default=str(REPO_ROOT / "evals" / "results"))
     args = parser.parse_args()
     return asyncio.run(_run(args))
