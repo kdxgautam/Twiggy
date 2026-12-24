@@ -27,6 +27,11 @@ class Settings(BaseSettings):
 
     availability_mode: Literal["challenge", "schedule"] = "challenge"
 
+    gemini_api_key: SecretStr | None = None
+    llm_model: str = "gemini-2.5-flash"
+    llm_temperature: float = 0.0
+    llm_budget_cap_usd: float = 10.0
+
     dataset_archive_path: str = "./1797832421911-twiggy_genie_v1.zip"
     dataset_archive_sha256: str = (
         "c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f"

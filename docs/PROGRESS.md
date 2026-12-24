@@ -23,7 +23,8 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M4** | 4.1 — MCP server | **DONE** | Official `mcp==1.30.0` Streamable HTTP at `/mcp` (no 307), Bearer auth, 14 tools, 45 tests green |
 | **M4** | 4.2 — Integration proof | **DONE** | Live TCP `uvicorn` + official `mcp==1.30.0` client proof, `README.md`, 46 tests green |
 | **Gate M4** | Remote MCP Server | **COMPLETE** | All M4 criteria verified over real Streamable HTTP transport |
-| **M5** | 5.1 — Baseline / 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | Next stage |
+| **M5** | 5.1 — Baseline | **DONE** | `google-genai==1.75.0` adapter + scripted adapter, `IntentExtraction`/`merge_intent`, `MCPToolBridge`, `BaselineAgent`, 50 tests green (`GEMINI_API_KEY` pending for live run) |
+| **M5** | 5.2 — LangGraph / 5.3 — Multi-turn tests | PENDING | Next stage |
 | **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
@@ -411,4 +412,40 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M5 Stage 5.1 — Genie Agent Baseline** (configurable Gemini Flash model adapter, structured intent schema, simple tool-calling baseline using the same MCP tools and policy enforcement, evaluated on `dev` split within the approved `$10.00` total cap).
+- **M5 Stage 5.1 — Genie Agent Baseline** (completed below).
+
+---
+
+## M5 — Stage 5.1: Genie Agent Baseline
+
+**Status:** DONE (2026-12-24; `$0.00` spent — no `GEMINI_API_KEY` configured yet for live trials)  
+**Deliverables:**
+- Dependencies & config: [backend/pyproject.toml](../backend/pyproject.toml), [backend/uv.lock](../backend/uv.lock) (`google-genai==1.75.0`), [backend/app/config.py](../backend/app/config.py), [.env.example](../.env.example)
+- [backend/app/agent/intent.py](../backend/app/agent/intent.py) — `IntentExtraction`, `MergedIntent` with provenance, and `merge_intent` (never weakens profile diet/allergens; preserves prior-turn constraints; normalizes mixed confirm+edit turns to `edit_cart`)
+- [backend/app/agent/mcp_bridge.py](../backend/app/agent/mcp_bridge.py) — in-process `MCPToolBridge` invoking the exact registered `FastMCP` tools via `_tool_manager.call_tool(..., convert_result=False)` under `ContextVar` identity (zero bypass, zero bearer tokens in agent state, sanitized `ToolTraceEntry`)
+- [backend/app/agent/llm.py](../backend/app/agent/llm.py) — `ModelAdapter` protocol, `GeminiModelAdapter` (`gemini-2.5-flash`, `temperature=0.0`, JSON structured outputs, untrusted-data system instruction, token/cost tracking), and deterministic `ScriptedModelAdapter`
+- [backend/app/agent/baseline.py](../backend/app/agent/baseline.py) — bounded single-loop `BaselineAgent` (`v1-single-loop`, blocks unconfirmed `place_order`/`approve_high_value_order`, repeated-error & max-tool-call circuit breakers, hides internal thoughts)
+- [backend/tests/test_agent_baseline.py](../backend/tests/test_agent_baseline.py) (`4` tests covering `merge_intent`, missing-key check, `MCPToolBridge` error fidelity, and `BaselineAgent` happy path + safety guards)
+
+### Acceptance Criteria
+
+- [x] Structured intent extraction & constraint-preserving merge schema implemented and unit tested.
+- [x] Same MCP tools invoked via `MCPToolBridge` with sanitized factual trace and no bearer token storage.
+- [x] Configurable Gemini Flash adapter (`google-genai==1.75.0`) + deterministic scripted adapter ready; `$0.00` spent (awaiting `GEMINI_API_KEY` for live dev trials).
+- [x] Simple single tool-calling baseline preserved as `v1-single-loop` with consent, loop, and repeated-error guards.
+- [x] No Stage 5.2 LangGraph code started; no git push.
+
+### Checks Actually Run & Exact Results
+
+- `uv sync --python 3.12` → exit `0` (`google-genai==1.75.0` installed).
+- `uv run ruff check . ../scripts/seed.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 49 source files`).
+- `uv run pytest -v` → exit `0` (`50 passed, 3 warnings in 14.23s` — same 3 benign upstream notices).
+
+### Open Item
+
+- **Live Gemini dev trials:** No `.env` or `GEMINI_API_KEY` is currently present on this machine. Provide `GEMINI_API_KEY` (via `.env` or env var) to run live Gemini Flash baseline & hybrid evaluations within the approved `$10.00` cap.
+
+### Next Stage
+
+- **M5 Stage 5.2 — LangGraph Controlled Workflow** (install `langgraph` + `langgraph-checkpoint-postgres` via `uv`, phase-gated tool allowlists, explicit ask-vs-act logic, deterministic `place_order`/`approve_high_value_order` nodes, durable PostgreSQL checkpointing with `agent_threads` tenant ownership, and authenticated `/api/chat/threads*` REST/SSE routes).
