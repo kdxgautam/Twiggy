@@ -109,6 +109,38 @@ def _cart_items(cart_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
     return raw if isinstance(raw, list) else []
 
 
+def _format_conflict_summary(zero_summary: dict[str, Any]) -> str:
+    hard = zero_summary.get("hard_constraints_preserved") or {}
+    city = hard.get("city", "your city")
+    diet = hard.get("effective_diet", "your diet")
+    allergens = hard.get("effective_excluded_allergens") or []
+    allergen_note = (
+        f", excluding {', '.join(str(a) for a in allergens)}" if allergens else ""
+    )
+    alts = zero_summary.get("negotiable_alternatives") or []
+    alt_parts: list[str] = []
+    for alt in alts[:2]:
+        relax = str(alt.get("relaxation", "")).replace("RELAX_", "").replace("_", " ").lower()
+        count = int(alt.get("matching_dish_count", 0))
+        samples = alt.get("sample_dishes") or []
+        sample_txt = ", ".join(
+            f"{s.get('dish_name')} (INR {s.get('price_inr')})" for s in samples[:2]
+        )
+        if relax and count > 0:
+            detail = f": e.g., {sample_txt}" if sample_txt else ""
+            alt_parts.append(f"relaxing {relax} ({count} options{detail})")
+    alt_sentence = (
+        f" Safe alternatives without relaxing hard rules include {'; '.join(alt_parts)}."
+        if alt_parts
+        else ""
+    )
+    return (
+        f"I couldn't find an eligible match in {city} while keeping your dietary and allergen "
+        f"rules ({diet}{allergen_note}, open restaurants only).{alt_sentence} "
+        "Would you like to adjust a soft preference like budget, ETA, cuisine, or spice level?"
+    )
+
+
 def _format_preview_reply(
     preview: dict[str, Any], *, stale_invalidated: bool = False
 ) -> str:
@@ -552,10 +584,13 @@ class GenieWorkflow:
                     cart_snapshot = payload
                 if name in _CART_MUTATION_TOOLS:
                     cart_mutated = True
-                if name == "search_restaurants" and int(payload.get("total_count", 0)) == 0:
-                    cs = payload.get("conflict_summary")
-                    if isinstance(cs, dict):
-                        zero_match_summary = cs
+                if name == "search_restaurants":
+                    if int(payload.get("total_count", 0)) == 0:
+                        cs = payload.get("conflict_summary")
+                        if isinstance(cs, dict):
+                            zero_match_summary = cs
+                    else:
+                        zero_match_summary = None
                 last_err_sig = None
                 repeated_err_count = 0
             else:
@@ -621,8 +656,16 @@ class GenieWorkflow:
             }
 
         reply = final_reply or "What would you like to do next?"
+        # Keep existing confirmation phase active if the turn did not mutate the cart.
+        out_phase: GeniePhase = phase
+        if state.get("pending_confirmation_id") is not None and not cart_mutated and items:
+            out_phase = (
+                "AWAITING_HIGH_VALUE_APPROVAL"
+                if state.get("pending_requires_high_value_approval")
+                else "AWAITING_CONFIRMATION"
+            )
         return {
-            "phase": phase,
+            "phase": out_phase,
             "pending_question": None,
             "turn_reply": reply,
             "turn_tool_trace": trace,
@@ -912,11 +955,7 @@ class GenieWorkflow:
         zero_summary = state.get("turn_zero_match_summary")
 
         if zero_summary is not None:
-            reply = (
-                "I couldn't find an eligible match without relaxing your dietary or allergen "
-                f"rules ({zero_summary}). Would you like to adjust a soft preference like "
-                "budget, ETA, cuisine, or spice level?"
-            )
+            reply = _format_conflict_summary(zero_summary)
         elif merged.action == "edit_cart" and len(items) == 0:
             reply = "Your cart is empty right now. Which dish or restaurant would you like to add?"
         elif merged.action == "edit_cart" and len(items) > 1:

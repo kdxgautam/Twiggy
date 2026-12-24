@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from collections import deque
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -12,9 +13,9 @@ from pydantic import BaseModel, Field
 from app.agent.intent import IntentExtraction, MergedIntent
 from app.errors import AppError
 
-# Reference Gemini 2.5 Flash pricing (USD per 1M tokens) — verify before reporting billed spend.
-GEMINI_25_FLASH_INPUT_USD_PER_1M = 0.30
-GEMINI_25_FLASH_OUTPUT_USD_PER_1M = 2.50
+# Conservative reference Flash pricing (USD/1M tokens) — verify before reporting billed spend.
+GEMINI_FLASH_INPUT_USD_PER_1M = 0.50
+GEMINI_FLASH_OUTPUT_USD_PER_1M = 3.00
 
 PROMPT_VERSION = "genie-v1.0"
 
@@ -88,45 +89,85 @@ class ModelAdapter(Protocol):
 def _estimate_cost(model_id: str, input_tokens: int, output_tokens: int) -> float:
     if "flash" in model_id.lower():
         return round(
-            (input_tokens / 1_000_000.0) * GEMINI_25_FLASH_INPUT_USD_PER_1M
-            + (output_tokens / 1_000_000.0) * GEMINI_25_FLASH_OUTPUT_USD_PER_1M,
+            (input_tokens / 1_000_000.0) * GEMINI_FLASH_INPUT_USD_PER_1M
+            + (output_tokens / 1_000_000.0) * GEMINI_FLASH_OUTPUT_USD_PER_1M,
             8,
         )
     return 0.0
 
 
 class GeminiModelAdapter:
-    """Google GenAI (Gemini Flash) adapter using JSON structured outputs."""
+    """Google GenAI (Gemini Flash) adapter supporting Vertex AI ADC and API key."""
 
     def __init__(
         self,
         *,
-        api_key: str | None,
-        model_id: str = "gemini-2.5-flash",
+        api_key: str | None = None,
+        use_vertexai: bool = False,
+        project: str | None = None,
+        location: str = "global",
+        model_id: str = "gemini-3-flash-preview",
         temperature: float = 0.0,
     ) -> None:
+        from google import genai
+
+        self.model_id = model_id
+        self.temperature = temperature
+        self.use_vertexai = use_vertexai
+        self.project = project.strip() if project else None
+        self.location = location.strip() if location else "global"
+
+        if use_vertexai:
+            if not self.project:
+                raise AppError(
+                    "VALIDATION_ERROR",
+                    "GOOGLE_CLOUD_PROJECT is required when GOOGLE_GENAI_USE_VERTEXAI=true.",
+                    status_code=422,
+                )
+            self._client = genai.Client(
+                vertexai=True,
+                project=self.project,
+                location=self.location,
+            )
+            return
+
         if not api_key or not api_key.strip():
             raise AppError(
                 "VALIDATION_ERROR",
                 "GEMINI_API_KEY is required for live Gemini model calls.",
                 status_code=422,
             )
-        from google import genai
-
-        self.model_id = model_id
-        self.temperature = temperature
         self._client = genai.Client(api_key=api_key.strip())
 
     def _usage_from_response(self, response: Any) -> TokenUsage:
         meta = getattr(response, "usage_metadata", None)
         in_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
-        out_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
+        cand_tok = int(getattr(meta, "candidates_token_count", 0) or 0)
+        thought_tok = int(getattr(meta, "thoughts_token_count", 0) or 0)
+        out_tok = cand_tok + thought_tok
         return TokenUsage(
             input_tokens=in_tok,
             output_tokens=out_tok,
             model_id=self.model_id,
             estimated_cost_usd=_estimate_cost(self.model_id, in_tok, out_tok),
         )
+
+    def _generate_with_retry(self, *, contents: str, config: Any) -> Any:
+        delays = (2.0, 4.0, 8.0)
+        for attempt in range(len(delays) + 1):
+            try:
+                return self._client.models.generate_content(
+                    model=self.model_id,
+                    contents=contents,
+                    config=config,
+                )
+            except Exception as exc:
+                status_code = getattr(exc, "code", None)
+                is_transient = status_code in (429, 503) or "RESOURCE_EXHAUSTED" in str(exc)
+                if not is_transient or attempt >= len(delays):
+                    raise
+                time.sleep(delays[attempt])
+        raise RuntimeError("Unreachable retry loop exit")
 
     def extract_intent(
         self,
@@ -152,13 +193,16 @@ class GeminiModelAdapter:
             },
             ensure_ascii=False,
         )
-        response = self._client.models.generate_content(
-            model=self.model_id,
+        response = self._generate_with_retry(
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=(
                     f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
                     "Extract structured ordering intent for the current turn. "
+                    "Use action='unknown' for vague requests without a specific dish, cuisine, "
+                    "restaurant, or edit (e.g. 'something nice', 'anything good'). "
+                    "Use action='order' when the user asks to order a dish. "
+                    "Use action='confirm' for explicit yes/confirm/go ahead. "
                     "If the user says 'yes but change X', set is_mixed_confirm_and_edit=true."
                 ),
                 temperature=self.temperature,
@@ -199,15 +243,18 @@ class GeminiModelAdapter:
             },
             ensure_ascii=False,
         )
-        response = self._client.models.generate_content(
-            model=self.model_id,
+        response = self._generate_with_retry(
             contents=prompt,
             config=types.GenerateContentConfig(
                 system_instruction=(
                     f"{_UNTRUSTED_DATA_SYSTEM_RULE} "
                     "Choose either ONE tool call (tool_name + JSON object tool_arguments_json) "
                     "from allowed_tools, OR provide a concise grounded final reply with "
-                    "tool_name=null."
+                    "tool_name=null. Never put adjectives like 'spicy', 'veg', 'cheap', or "
+                    "'fast' into search_restaurants.query — use structured fields (spice_min, "
+                    "diet, max_price_inr, max_eta_minutes). When phase='CART_EDIT' and "
+                    "intent.action='order', select the top eligible matching dish and call "
+                    "add_to_cart so the workflow can present an order preview for confirmation."
                 ),
                 temperature=self.temperature,
                 response_mime_type="application/json",

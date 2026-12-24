@@ -28,7 +28,10 @@ class Settings(BaseSettings):
     availability_mode: Literal["challenge", "schedule"] = "challenge"
 
     gemini_api_key: SecretStr | None = None
-    llm_model: str = "gemini-2.5-flash"
+    google_genai_use_vertexai: bool = False
+    google_cloud_project: str | None = None
+    google_cloud_location: str = "global"
+    llm_model: str = "gemini-3-flash-preview"
     llm_temperature: float = 0.0
     llm_budget_cap_usd: float = 10.0
 

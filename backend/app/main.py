@@ -56,6 +56,14 @@ def _psycopg_conninfo(sqlalchemy_url: str) -> str:
 
 
 def _default_model_adapter(cfg: Settings) -> ModelAdapter:
+    if cfg.google_genai_use_vertexai and cfg.google_cloud_project:
+        return GeminiModelAdapter(
+            use_vertexai=True,
+            project=cfg.google_cloud_project,
+            location=cfg.google_cloud_location,
+            model_id=cfg.llm_model,
+            temperature=cfg.llm_temperature,
+        )
     if cfg.gemini_api_key is not None and cfg.gemini_api_key.get_secret_value().strip():
         return GeminiModelAdapter(
             api_key=cfg.gemini_api_key.get_secret_value(),

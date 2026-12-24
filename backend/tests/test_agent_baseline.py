@@ -163,6 +163,12 @@ def test_gemini_adapter_requires_api_key() -> None:
     assert exc.value.code == "VALIDATION_ERROR"
 
 
+def test_gemini_adapter_vertex_requires_project() -> None:
+    with pytest.raises(AppError) as exc:
+        GeminiModelAdapter(use_vertexai=True, project=None)
+    assert exc.value.code == "VALIDATION_ERROR"
+
+
 async def test_mcp_bridge_executes_real_mcp_tools_and_preserves_errors(
     agent_env: tuple[TestClient, MCPToolBridge, FakeClock, Settings, Engine],
 ) -> None:

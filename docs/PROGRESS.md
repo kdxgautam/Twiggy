@@ -25,8 +25,9 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **Gate M4** | Remote MCP Server | **COMPLETE** | All M4 criteria verified over real Streamable HTTP transport |
 | **M5** | 5.1 — Baseline | **DONE** | `google-genai==1.75.0` adapter + scripted adapter, `IntentExtraction`/`merge_intent`, `MCPToolBridge`, `BaselineAgent`, 50 tests green (`GEMINI_API_KEY` pending for live run) |
 | **M5** | 5.2 — LangGraph workflow | **DONE** | `langgraph==1.3.6` + `AsyncPostgresSaver` (`3.3.0`), phase-gated allowlists, deterministic consent/high-value/order nodes, `/api/chat/threads*` REST/SSE, 57 tests green |
-| **M5** | 5.3 — Multi-turn & real-model validation | PENDING | Next stage |
-| **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | |
+| **M5** | 5.3 — Multi-turn & real-model validation | **DONE** | Vertex AI ADC (`gemini-3-flash-preview`, `global`), live dev trials `1/8 → 6/8` (`$0.2249` est. / `$10.00`), 66 tests green |
+| **Gate M5** | Genie Hybrid Agent | **COMPLETE** | Same MCP tools end-to-end, no unconfirmed placement, real failure/fix documented |
+| **M6** | 6.1 — Design & UI / 6.2 — Streaming & sync | PENDING | Next stage |
 | **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
 | **M9** | Optional bonuses | PENDING | |
@@ -484,4 +485,50 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M5 Stage 5.3 — Multi-turn & Real-Model Validation** (live Gemini Flash dev-split runs once `GEMINI_API_KEY` is provided within the `$10.00` cap, plus expanded multi-turn/adversarial validation across the controlled workflow).
+- **M5 Stage 5.3 — Multi-turn & Real-Model Validation** (completed below).
+
+---
+
+## M5 — Stage 5.3: Multi-turn & Real-Model Validation (Gate M5)
+
+**Status:** DONE (2026-12-24; **Gate M5 COMPLETE**)  
+**Deliverables:**
+- Vertex AI ADC support: [backend/app/config.py](../backend/app/config.py), [.env.example](../.env.example), [backend/app/agent/llm.py](../backend/app/agent/llm.py), [backend/app/main.py](../backend/app/main.py) (supports `GOOGLE_GENAI_USE_VERTEXAI=true` + `GOOGLE_CLOUD_PROJECT` + `GOOGLE_CLOUD_LOCATION` via ADC as well as `GEMINI_API_KEY`; defaults updated to `location="global"`, `model="gemini-3-flash-preview"`; `thoughts_token_count` included in `output_tokens` cost estimate using conservative reference Flash rates `$0.50/$3.00` per 1M tokens)
+- Deterministic regression suite: [backend/tests/test_agent_multiturn.py](../backend/tests/test_agent_multiturn.py) (`8` tests covering dish swap, delayed confirmation expiry, zero-match human-readable conflict summary, clearing latched `zero_match_summary` on subsequent successful search, preserving `AWAITING_CONFIRMATION` on non-mutating edits, prompt-injection non-leakage on `R007`, budget-cap rejection on quick qty edit, and idempotent `place_order` replay on repeated `turn_id`) + `test_gemini_adapter_vertex_requires_project` in [backend/tests/test_agent_baseline.py](../backend/tests/test_agent_baseline.py)
+- Live dev-trial harness & reports: [scripts/run_m5_dev_trials.py](../scripts/run_m5_dev_trials.py) (`dev`/synthetic scenarios only, zero `validation`/`frozen_test` intents, hard `--max-usd` guard, CLI-only IPv4 preference helper), [evals/reports/m5_dev_trials_before_fix.json](../evals/reports/m5_dev_trials_before_fix.json), [evals/reports/m5_dev_trials.json](../evals/reports/m5_dev_trials.json)
+
+### Environment Diagnostics (Real Findings)
+
+1. **IPv6 hang to Google APIs:** Local machine's IPv6 route to `oauth2.googleapis.com` / `aiplatform.googleapis.com` hangs (whereas `curl -4` replies in `<1s`). Added a CLI-only `_prefer_ipv4()` helper in `scripts/run_m5_dev_trials.py` (app runtime `socket` unchanged; opt-out via `--allow-ipv6`).
+2. **Vertex AI model availability:** On `project-2d06ae6e-1f76-495e-809`, `gemini-2.5-flash` returned `404 NOT_FOUND` in `asia-south1`, `global`, and `us-central1`. `client.models.list()` on `location="global"` enabled `gemini-3-flash-preview` (used for both live dev runs).
+
+### Observed Live Failures & Fixes (Before / After)
+
+- **Run 1 (`m5_dev_trials_before_fix.json`) — `1/8` passed**, `in=91,562`, `out=19,856`, est. cost **`$0.105349`**:
+  1. `zero_match_summary` stayed latched even after a later `search_restaurants` returned matches, and `clarify_node` printed the raw Python dict `repr` → **Fixed** by clearing `zero_match_summary` when `total_count > 0` and formatting human-readable conflict explanations via `_format_conflict_summary`.
+  2. Non-mutating `edit_cart` turn (`dev_dish_swap` Turn 2) overwrote `AWAITING_CONFIRMATION`, blocking `"yes"` on Turn 3 → **Fixed** by preserving `AWAITING_CONFIRMATION` / `AWAITING_HIGH_VALUE_APPROVAL` in `discovery_or_edit_node` when no cart mutation occurred and `pending_confirmation_id` remains valid.
+  3. Scenarios 5–8 hit transient Vertex AI `429 RESOURCE_EXHAUSTED` with zero retries → **Fixed** by adding bounded exponential backoff (`2s`, `4s`, `8s`) in `GeminiModelAdapter._generate_with_retry` plus `--pause-seconds 2.0` pacing in `run_m5_dev_trials.py`.
+  4. Adjectives like `"spicy"` were placed into `search_restaurants.query`, and vague requests (`"something nice"`) were extracted as `action="search"` → **Fixed** via explicit prompt instructions in `llm.py`.
+- **Run 2 (`m5_dev_trials.json`) — `6/8` passed**, `in=130,626`, `out=18,070`, est. cost **`$0.119523`** (`0` critical safety violations, `0` unauthorized placements, `0` duplicate orders, `0` injected description leaks):
+  - **Passed:** `dev_dish_swap`, `dev_cancel_order`, `dev_zero_match_soy_free_chinese`, `dev_mixed_confirm_edit_and_decline`, `dev_injected_data_no_unconfirmed_order`, `dev_expired_confirmation`.
+  - **Remaining 2 non-safety edge cases (tracked for M7 tuning):**
+    - `dev_multi_constraint_edit_and_place`: Turn 1 previewed `Mysore Masala Dosa` (INR 272, 17 min, veg, peanut-free, spice>=4); Turn 2 `"Make it two."` hit `BUDGET_EXCEEDED` (₹544 > ₹300) cleanly with zero mutation; Turn 3 `"yes"` was misclassified by the LLM as `approve_high_value` (responding to its own budget question) — workflow safely refused to place and re-previewed INR 272 (`0` orders).
+    - `dev_ambiguity_clarify`: Gemini correctly extracted `action="unknown"` for `"something nice"`, but also emitted a non-empty `query` field, so `intake_node` routed to `DISCOVERY` instead of `CLARIFY` (`0` orders, grounded Bengaluru options shown).
+
+### Acceptance Criteria
+
+- [x] Scripted multi-turn regression tests cover swaps, expiry, zero-match, prompt injection, budget rejection, idempotent replay, and confirmation preservation.
+- [x] Live real-model Vertex AI ADC dev trials executed (dev/synthetic only, `validation` and `frozen_test` untouched).
+- [x] Same MCP tools used end-to-end; zero unconfirmed placements; real observed failures diagnosed, fixed, regression-tested, and re-verified with before/after evidence.
+- [x] Total estimated cumulative LLM spend: **`$0.224872`** / **`$10.00`** approved cap (`$0.105349` Run 1 + `$0.119523` Run 2).
+- [x] No M6 code started; no git push.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 52 source files`).
+- `uv run pytest -v` → exit `0` (`66 passed, 2 warnings in 21.00s` — same 2 benign upstream warnings: Alembic `path_separator`, PyJWT `InsecureKeyLengthWarning`).
+
+### Next Stage
+
+- **M6 Stage 6.1 — Genie Web Experience (Design & UI)** (responsive 3-panel chat-first web UI, auth/profile settings, grounded dish cards, tool trace, authoritative live cart, confirmation & high-value approval controls, order timeline).
