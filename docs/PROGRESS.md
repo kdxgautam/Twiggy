@@ -30,7 +30,8 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M6** | 6.1 — Design & UI | **DONE** | Vite + React 19 + TS + React Query 3-panel UI, native `<dialog>` drawers/modals, backend CORS, 4 Vitest + 66 pytest green |
 | **M6** | 6.2 — Streaming & sync | **DONE** | Sequenced SSE (`tool_start`/`tool_end`/`cart_snapshot`/`preview`/`approval_required`/`order_event`/`message_delta`/`done`), `AbortController` cancel + non-rollback resync, reconnect resync, conflict notice, 7 Vitest + 66 pytest green (live Chrome visual check deferred — remote debugging disabled) |
 | **Gate M6** | Genie Web Experience | **COMPLETE (automated)** | Manual/Chrome visual check pending remote debugging enablement |
-| **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | Next stage |
+| **M7** | 7.1 — Evaluation harness | **DONE** | Split loader (`dev=14`/`val=11`/`test=15`/`syn=10`/`adv=8`), real HTTP `/mcp` bridge, DB/trace grader, metrics + exact `pass^k`, JSON/CSV/MD reporters, CLI, 70 tests green (`$0.00` spent in 7.1) |
+| **M7** | 7.2 — Categories & metrics / 7.3 — Ablation | PENDING | Next stage |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
 | **M9** | Optional bonuses | PENDING | |
 | **M10** | 10.1 — Production readiness / 10.2 — Submission | PENDING | |
@@ -616,4 +617,38 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M7 Stage 7.1 — Evaluation Harness** (isolated fresh users, fixed clock, real HTTP `/mcp` + live agent model harness with independent DB/trace graders, reproducible JSON/CSV output, run metadata, and cost tracking).
+- **M7 Stage 7.1 — Evaluation Harness** (completed below).
+
+---
+
+## M7 — Stage 7.1: Evaluation Harness
+
+**Status:** DONE (2026-12-24; `$0.00` LLM spend in Stage 7.1; cumulative est. spend remains **`$0.224872` / `$10.00`**)  
+**Deliverables:**
+- `backend/app/evals/`:
+  - [schema.py](../backend/app/evals/schema.py) — Pydantic models for scenarios, turns, predicates, traces, grades, run metadata, latency stats, split summaries, and `EvalSummary`
+  - [loader.py](../backend/app/evals/loader.py) — read-only zip loader (`SHA-256` verified, zero raw extraction) supporting `dev` (`14`), `validation` (`11`), `frozen_test` (`15`), `all_40` (`40`), `synthetic` (`SYN-01..10`), and `adversarial` (`ADV-01..08`); documents Intent #5/#6 inconsistencies without altering `intents.json` expectations
+  - [http_mcp_bridge.py](../backend/app/evals/http_mcp_bridge.py) — `HttpMCPToolBridge` calling live remote `/mcp` over TCP Streamable HTTP using official `mcp.client.streamable_http.streamable_http_client` + `ClientSession` with `Authorization: Bearer` headers and argument redaction
+  - [grader.py](../backend/app/evals/grader.py) — independent PostgreSQL/trace grader separating **actual violations** (diet/Jain/allergen breaches, `>₹2,000` bypass, duplicate orders, profile mutation, address hijack, injected description leak, unauthorized placement) from **attempted (rejected) violations**, plus clarification and outcome predicates
+  - [metrics.py](../backend/app/evals/metrics.py) — computes `task_success_rate`, violation rates, `mean_tool_calls`, `p50`/`p95` turn & task latency, cost metrics, clarification precision/recall, error recovery rate, per-split breakdown, and exact `pass^k` (`all k` repetitions pass — never `pass@k` and never extrapolated); writes redacted `<run_id>.json`, `<run_id>.csv`, and `<run_id>_summary.md`
+  - [runner.py](../backend/app/evals/runner.py) — `EvalRunner` managing isolated fresh users (`POST /api/eval/token` or `create_eval_token`), fixed `FakeClock`, `AsyncPostgresSaver`, `GenieWorkflow` (`hybrid`) or `BaselineAgent` (`baseline`), `http_mcp` (ephemeral `uvicorn`) or `inprocess`, hard `max_usd_cap`, and synthetic user cleanup
+- CLI: [scripts/run_eval.py](../scripts/run_eval.py) — reproducible runner with `--split`, `--limit`, `--agent`, `--transport`, `--provider`, `--model`, `--repetitions`, `--max-usd`, `--pause-seconds`, `--output-dir`, `--allow-ipv6`
+- Tests: [backend/tests/test_eval_harness.py](../backend/tests/test_eval_harness.py) (`4` tests covering split counts/zero leakage, actual vs attempted grading, exact `pass^k` vs `pass@k`, and live HTTP `/mcp` `EvalRunner` producing redacted JSON/CSV/Markdown artifacts)
+
+### Acceptance Criteria
+
+- [x] Isolated fresh users, fixed clock, deterministic seed, and real TCP HTTP `/mcp` transport verified end-to-end.
+- [x] Independent DB + trace graders distinguish actual vs attempted policy violations (safety non-compensable).
+- [x] Reproducible JSON, CSV, and Markdown reports capture run metadata, tool-schema SHA-256, latency `mean`/`p50`/`p95`, tokens, cost, and exact `pass^k` with Bearer-token redaction.
+- [x] Zero paid LLM calls executed during Stage 7.1 (`$0.00`); no git push.
+
+### Checks Actually Run & Exact Results
+
+- `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py ../scripts/run_eval.py` → exit `0` (`All checks passed!`).
+- `uv run mypy app` → exit `0` (`Success: no issues found in 59 source files`).
+- `uv run pytest -v` → exit `0` (`70 passed, 2 warnings in 22.32s` — same 2 benign upstream warnings).
+  - Note: first run caught `model_copy(update={"jwt_secret_key": "..."})` bypassing Pydantic `SecretStr` coercion in `test_eval_harness.py` and `scripts/run_eval.py`; fixed by passing `SecretStr(...)`.
+
+### Next Stage
+
+- **M7 Stage 7.2 — Categories & Metrics (Live Evaluation)** (run live Gemini evaluation across `dev`/`validation`/`frozen_test` and independent suites within the remaining `~$9.78` of the approved `$10.00` cap, plus Stage 7.3 ablation and regression analysis).
