@@ -417,13 +417,7 @@ class GenieWorkflow:
         elif action in ("order", "edit_cart"):
             phase_out = "CART_EDIT"
             next_route = "discovery_or_edit"
-        elif (
-            action == "unknown"
-            and not extracted.query
-            and not extracted.cuisine
-            and not extracted.dish_reference
-            and not extracted.restaurant_reference
-        ):
+        elif action == "unknown":
             next_route = "clarify"
         else:
             phase_out = "DISCOVERY"

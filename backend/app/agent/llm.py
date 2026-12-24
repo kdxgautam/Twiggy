@@ -153,7 +153,7 @@ class GeminiModelAdapter:
         )
 
     def _generate_with_retry(self, *, contents: str, config: Any) -> Any:
-        delays = (2.0, 4.0, 8.0)
+        delays = (2.0, 4.0, 8.0, 16.0)
         for attempt in range(len(delays) + 1):
             try:
                 return self._client.models.generate_content(
