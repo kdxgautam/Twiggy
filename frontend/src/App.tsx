@@ -2,14 +2,16 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Menu, ShoppingBag, X } from "lucide-react";
 import { api, AppApiError, getStoredToken, setStoredToken } from "./api/client";
+import { streamThreadTurn } from "./api/sse";
 import { AuthPanel } from "./components/AuthPanel";
 import { CartPanel } from "./components/CartPanel";
 import { CatalogueBrowser } from "./components/CatalogueBrowser";
-import { ChatWorkspace } from "./components/ChatWorkspace";
+import { ChatWorkspace, type StreamingToolStatus } from "./components/ChatWorkspace";
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { Sidebar, type AppView } from "./components/Sidebar";
 import type {
+  CartSnapshot,
   HighValueApprovalResponse,
   PreviewOrderResponse,
   Profile,
@@ -28,19 +30,28 @@ export function App() {
   const [cartError, setCartError] = useState<string | null>(null);
   const [chatSending, setChatSending] = useState(false);
   const [chatError, setChatError] = useState<string | null>(null);
+  const [streamingReply, setStreamingReply] = useState("");
+  const [streamingTools, setStreamingTools] = useState<StreamingToolStatus[]>([]);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [lastTurnTraces, setLastTurnTraces] = useState<Record<string, ToolTraceEntry[]>>({});
 
+  const turnAbortRef = useRef<AbortController | null>(null);
   const navDrawerRef = useRef<HTMLDialogElement>(null);
   const cartDrawerRef = useRef<HTMLDialogElement>(null);
   const navTitleId = useId();
   const cartTitleId = useId();
 
   function handleLogout() {
+    turnAbortRef.current?.abort();
+    turnAbortRef.current = null;
     setStoredToken(null);
     setToken(null);
     setActiveThreadId(null);
     setPreview(null);
     setHvApproval(null);
+    setStreamingReply("");
+    setStreamingTools([]);
+    setSyncNotice(null);
     setLastTurnTraces({});
     queryClient.clear();
   }
@@ -97,6 +108,52 @@ export function App() {
     }
   }, [profileQuery.error]);
 
+  // Re-sync authoritative server snapshots when network reconnects.
+  useEffect(() => {
+    if (!token) return;
+    function onOnline() {
+      setSyncNotice("Connection restored — re-synced authoritative cart and order state.");
+      void queryClient.invalidateQueries({ queryKey: ["profile"] });
+      void queryClient.invalidateQueries({ queryKey: ["cart"] });
+      void queryClient.invalidateQueries({ queryKey: ["orders"] });
+      if (activeThreadId) {
+        void queryClient.invalidateQueries({ queryKey: ["thread-messages", activeThreadId] });
+      }
+    }
+    window.addEventListener("online", onOnline);
+    return () => window.removeEventListener("online", onOnline);
+  }, [token, activeThreadId, queryClient]);
+
+  function notifyIfManualEditInvalidatesAgentPreview() {
+    if (messagesQuery.data?.has_pending_confirmation) {
+      setSyncNotice(
+        "Your manual cart edit invalidated the pending agent preview. " +
+          "Generate a new preview before placing the order.",
+      );
+    }
+    if (activeThreadId) {
+      void queryClient.invalidateQueries({ queryKey: ["thread-messages", activeThreadId] });
+    }
+  }
+
+  function handleCancelTurn() {
+    if (!turnAbortRef.current) return;
+    turnAbortRef.current.abort();
+    turnAbortRef.current = null;
+    setChatSending(false);
+    setStreamingReply("");
+    setStreamingTools([]);
+    setSyncNotice(
+      "Stopped streaming and re-synced authoritative server state. " +
+        "Any already-completed server actions were not rolled back.",
+    );
+    void queryClient.invalidateQueries({ queryKey: ["cart"] });
+    void queryClient.invalidateQueries({ queryKey: ["orders"] });
+    if (activeThreadId) {
+      void queryClient.invalidateQueries({ queryKey: ["thread-messages", activeThreadId] });
+    }
+  }
+
   async function ensureThread(): Promise<string> {
     if (activeThreadId) return activeThreadId;
     const created = await api.createThread();
@@ -110,30 +167,98 @@ export function App() {
     setActiveThreadId(created.thread_id);
     setView("chat");
     setChatError(null);
+    setSyncNotice(null);
     navDrawerRef.current?.close();
     await queryClient.invalidateQueries({ queryKey: ["threads"] });
   }
 
   async function handleSendMessage(message: string) {
     setChatError(null);
+    setSyncNotice(null);
+    setStreamingReply("");
+    setStreamingTools([]);
     setChatSending(true);
+    const controller = new AbortController();
+    turnAbortRef.current = controller;
+
+    const collectedTraces: ToolTraceEntry[] = [];
+    let resolvedTurnId: string | null = null;
+    let resolvedPhase: string | null = null;
+
     try {
       const tid = await ensureThread();
-      const result = await api.sendThreadTurn(tid, { message });
-      setLastTurnTraces((prev) => ({ ...prev, [result.turn_id]: result.tool_trace }));
+      await streamThreadTurn(
+        tid,
+        { message },
+        {
+          signal: controller.signal,
+          onFrame: (frame) => {
+            const data = (frame.data ?? {}) as Record<string, unknown>;
+            if (frame.event === "tool_start") {
+              const name = String(data.tool_name ?? "tool");
+              setStreamingTools((prev) => [...prev, { tool_name: name, status: "running" }]);
+            } else if (frame.event === "tool_end") {
+              const entry = data as unknown as ToolTraceEntry;
+              collectedTraces.push(entry);
+              setStreamingTools((prev) => {
+                const next = [...prev];
+                const idx = next.findIndex(
+                  (t) => t.tool_name === entry.tool_name && t.status === "running",
+                );
+                const updated: StreamingToolStatus = {
+                  tool_name: entry.tool_name,
+                  status: entry.is_error ? "error" : "done",
+                  summary: entry.summary,
+                };
+                if (idx >= 0) {
+                  next[idx] = updated;
+                } else {
+                  next.push(updated);
+                }
+                return next;
+              });
+            } else if (frame.event === "cart_snapshot") {
+              queryClient.setQueryData(["cart"], data as unknown as CartSnapshot);
+            } else if (frame.event === "message_delta") {
+              const delta = String(data.delta ?? "");
+              setStreamingReply((prev) => `${prev}${delta}`);
+            } else if (frame.event === "approval_required") {
+              setSyncNotice(
+                "Orders above INR 2,000 require explicit second approval before placement.",
+              );
+            } else if (frame.event === "done") {
+              resolvedTurnId = typeof data.turn_id === "string" ? data.turn_id : null;
+              resolvedPhase = typeof data.phase === "string" ? data.phase : null;
+            }
+          },
+        },
+      );
+
+      if (resolvedTurnId && collectedTraces.length > 0) {
+        setLastTurnTraces((prev) => ({ ...prev, [resolvedTurnId!]: collectedTraces }));
+      }
+      if (resolvedPhase === "POST_ORDER") {
+        setPreview(null);
+        setHvApproval(null);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["thread-messages", tid] }),
         queryClient.invalidateQueries({ queryKey: ["cart"] }),
         queryClient.invalidateQueries({ queryKey: ["orders"] }),
       ]);
-      if (result.phase === "POST_ORDER") {
-        setPreview(null);
-        setHvApproval(null);
-      }
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        // Handled explicitly in handleCancelTurn.
+        return;
+      }
       setChatError(err instanceof AppApiError ? err.message : "Could not send message.");
     } finally {
+      if (turnAbortRef.current === controller) {
+        turnAbortRef.current = null;
+      }
       setChatSending(false);
+      setStreamingReply("");
+      setStreamingTools([]);
     }
   }
 
@@ -147,6 +272,7 @@ export function App() {
     });
     queryClient.setQueryData(["cart"], updated);
     setHvApproval(null);
+    notifyIfManualEditInvalidatesAgentPreview();
   }
 
   async function handleUpdateQty(dishId: string, quantity: number) {
@@ -159,6 +285,7 @@ export function App() {
       });
       queryClient.setQueryData(["cart"], updated);
       setHvApproval(null);
+      notifyIfManualEditInvalidatesAgentPreview();
     } catch (err) {
       setCartError(err instanceof AppApiError ? `${err.code}: ${err.message}` : "Update failed.");
     } finally {
@@ -173,6 +300,7 @@ export function App() {
       const updated = await api.removeCartItem(dishId, cartQuery.data?.cart_version);
       queryClient.setQueryData(["cart"], updated);
       setHvApproval(null);
+      notifyIfManualEditInvalidatesAgentPreview();
     } catch (err) {
       setCartError(err instanceof AppApiError ? `${err.code}: ${err.message}` : "Remove failed.");
     } finally {
@@ -188,6 +316,7 @@ export function App() {
       queryClient.setQueryData(["cart"], updated);
       setPreview(null);
       setHvApproval(null);
+      notifyIfManualEditInvalidatesAgentPreview();
     } catch (err) {
       setCartError(err instanceof AppApiError ? `${err.code}: ${err.message}` : "Clear failed.");
     } finally {
@@ -355,8 +484,12 @@ export function App() {
               lastTurnTraces={lastTurnTraces}
               pendingQuestion={messagesQuery.data?.pending_question ?? null}
               sending={chatSending}
+              streamingReply={streamingReply}
+              streamingTools={streamingTools}
+              syncNotice={syncNotice}
               error={chatError}
               onSendMessage={handleSendMessage}
+              onCancelTurn={handleCancelTurn}
             />
           )}
 

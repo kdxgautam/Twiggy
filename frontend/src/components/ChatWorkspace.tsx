@@ -4,10 +4,18 @@ import {
   CheckCircle2,
   HelpCircle,
   Info,
+  Loader2,
   Send,
+  Square,
   Wrench,
 } from "lucide-react";
 import type { ChatMessageEntry, Profile, ToolTraceEntry } from "../types/api";
+
+export interface StreamingToolStatus {
+  tool_name: string;
+  status: "running" | "done" | "error";
+  summary?: string;
+}
 
 interface ChatWorkspaceProps {
   profile: Profile | null;
@@ -16,8 +24,12 @@ interface ChatWorkspaceProps {
   lastTurnTraces: Record<string, ToolTraceEntry[]>;
   pendingQuestion: string | null;
   sending: boolean;
+  streamingReply: string;
+  streamingTools: StreamingToolStatus[];
+  syncNotice: string | null;
   error: string | null;
   onSendMessage: (message: string) => Promise<void>;
+  onCancelTurn: () => void;
 }
 
 export function ChatWorkspace({
@@ -27,8 +39,12 @@ export function ChatWorkspace({
   lastTurnTraces,
   pendingQuestion,
   sending,
+  streamingReply,
+  streamingTools,
+  syncNotice,
   error,
   onSendMessage,
+  onCancelTurn,
 }: ChatWorkspaceProps) {
   const [draft, setDraft] = useState("");
   const inputId = useId();
@@ -78,7 +94,14 @@ export function ChatWorkspace({
       </div>
 
       <div className="chat-scroll" aria-live="polite" aria-relevant="additions">
-        {messages.length === 0 && (
+        {syncNotice && (
+          <div className="banner banner-warn" role="status">
+            <Info aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
+            <span>{syncNotice}</span>
+          </div>
+        )}
+
+        {messages.length === 0 && !sending && (
           <div className="empty-state">
             <Info aria-hidden="true" size={24} />
             <p>
@@ -140,7 +163,38 @@ export function ChatWorkspace({
           );
         })}
 
-        {phase === "CLARIFY" && pendingQuestion && (
+        {sending && (
+          <article className="message-card message-assistant" aria-label="Streaming response">
+            <div className="message-meta">
+              <Loader2 aria-hidden="true" size={13} className="spin" />
+              <span>Twiggy Genie is responding…</span>
+            </div>
+            {streamingReply && <p style={{ whiteSpace: "pre-wrap" }}>{streamingReply}</p>}
+            {streamingTools.length > 0 && (
+              <div className="trace-list" aria-label="Live tool trace">
+                {streamingTools.map((t, idx) => (
+                  <div
+                    key={`${t.tool_name}-${idx}`}
+                    className={`trace-item ${t.status === "error" ? "trace-item-error" : ""}`}
+                  >
+                    {t.status === "running" ? (
+                      <Loader2 aria-hidden="true" size={14} className="spin" />
+                    ) : t.status === "error" ? (
+                      <AlertCircle aria-hidden="true" size={14} />
+                    ) : (
+                      <CheckCircle2 aria-hidden="true" size={14} />
+                    )}
+                    <Wrench aria-hidden="true" size={13} />
+                    <strong>{t.tool_name}</strong>
+                    <span>{t.summary ?? (t.status === "running" ? "Running…" : "Done")}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </article>
+        )}
+
+        {!sending && phase === "CLARIFY" && pendingQuestion && (
           <div className="banner banner-warn" role="status">
             <HelpCircle aria-hidden="true" size={18} style={{ flexShrink: 0 }} />
             <span>
@@ -170,10 +224,17 @@ export function ChatWorkspace({
           placeholder="Ask for a dish, edit quantity, or confirm your preview…"
           disabled={sending}
         />
-        <button type="submit" className="btn btn-primary" disabled={sending || !draft.trim()}>
-          <Send aria-hidden="true" size={16} />
-          <span>{sending ? "Sending…" : "Send"}</span>
-        </button>
+        {sending ? (
+          <button type="button" className="btn btn-danger" onClick={onCancelTurn}>
+            <Square aria-hidden="true" size={15} />
+            <span>Stop</span>
+          </button>
+        ) : (
+          <button type="submit" className="btn btn-primary" disabled={!draft.trim()}>
+            <Send aria-hidden="true" size={16} />
+            <span>Send</span>
+          </button>
+        )}
       </form>
     </section>
   );

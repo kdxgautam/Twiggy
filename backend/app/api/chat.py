@@ -35,23 +35,34 @@ class ChatTurnRequest(BaseModel):
     turn_id: str | None = Field(default=None, max_length=64)
 
 
-def _format_sse(event: str, data: dict[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+def _format_sse(event: str, data: dict[str, Any], event_id: int) -> str:
+    return f"id: {event_id}\nevent: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
 
-def _turn_sse_stream(result: GenieTurnResult) -> AsyncIterator[str]:
+def _turn_sse_stream(result: GenieTurnResult, *, start_seq: int) -> AsyncIterator[str]:
     async def _gen() -> AsyncIterator[str]:
+        seq = start_seq
+
+        def emit(event: str, data: dict[str, Any]) -> str:
+            nonlocal seq
+            seq += 1
+            return _format_sse(event, data, seq)
+
         for entry in result.tool_trace:
-            yield _format_sse("tool_end", entry.model_dump())
+            yield emit(
+                "tool_start",
+                {"tool_name": entry.tool_name, "arguments": entry.arguments},
+            )
+            yield emit("tool_end", entry.model_dump())
         if result.cart_snapshot is not None:
-            yield _format_sse("cart_snapshot", result.cart_snapshot)
+            yield emit("cart_snapshot", result.cart_snapshot)
         if result.preview_snapshot is not None:
-            yield _format_sse("preview", result.preview_snapshot)
+            yield emit("preview", result.preview_snapshot)
         if (
             result.phase == "AWAITING_HIGH_VALUE_APPROVAL"
             or result.requires_high_value_approval
         ):
-            yield _format_sse(
+            yield emit(
                 "approval_required",
                 {
                     "phase": result.phase,
@@ -60,9 +71,9 @@ def _turn_sse_stream(result: GenieTurnResult) -> AsyncIterator[str]:
                 },
             )
         if result.order_snapshot is not None:
-            yield _format_sse("order_event", result.order_snapshot)
-        yield _format_sse("message_delta", {"delta": result.reply})
-        yield _format_sse(
+            yield emit("order_event", result.order_snapshot)
+        yield emit("message_delta", {"delta": result.reply})
+        yield emit(
             "done",
             {
                 "thread_id": result.thread_id,
@@ -137,12 +148,12 @@ async def post_thread_turn(
         user_message=payload.message,
         turn_id=payload.turn_id,
     )
-    touch_thread(db, user_id=principal.user_id, thread_id=thread_id, clock=clock)
+    updated_thread = touch_thread(db, user_id=principal.user_id, thread_id=thread_id, clock=clock)
 
     accept = request.headers.get("accept", "")
     if payload.stream or "text/event-stream" in accept.lower():
         return StreamingResponse(
-            _turn_sse_stream(result),
+            _turn_sse_stream(result, start_seq=updated_thread.last_event_seq * 100),
             media_type="text/event-stream",
             headers={
                 "Cache-Control": "no-cache",

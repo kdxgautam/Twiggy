@@ -28,8 +28,9 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 | **M5** | 5.3 — Multi-turn & real-model validation | **DONE** | Vertex AI ADC (`gemini-3-flash-preview`, `global`), live dev trials `1/8 → 6/8` (`$0.2249` est. / `$10.00`), 66 tests green |
 | **Gate M5** | Genie Hybrid Agent | **COMPLETE** | Same MCP tools end-to-end, no unconfirmed placement, real failure/fix documented |
 | **M6** | 6.1 — Design & UI | **DONE** | Vite + React 19 + TS + React Query 3-panel UI, native `<dialog>` drawers/modals, backend CORS, 4 Vitest + 66 pytest green |
-| **M6** | 6.2 — Streaming & sync | PENDING | Next stage |
-| **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | |
+| **M6** | 6.2 — Streaming & sync | **DONE** | Sequenced SSE (`tool_start`/`tool_end`/`cart_snapshot`/`preview`/`approval_required`/`order_event`/`message_delta`/`done`), `AbortController` cancel + non-rollback resync, reconnect resync, conflict notice, 7 Vitest + 66 pytest green (live Chrome visual check deferred — remote debugging disabled) |
+| **Gate M6** | Genie Web Experience | **COMPLETE (automated)** | Manual/Chrome visual check pending remote debugging enablement |
+| **M7** | 7.1 — Harness / 7.2 — Metrics / 7.3 — Ablation | PENDING | Next stage |
 | **M8** | Live tracking & preference memory (good-to-have) | PENDING | |
 | **M9** | Optional bonuses | PENDING | |
 | **M10** | 10.1 — Production readiness / 10.2 — Submission | PENDING | |
@@ -577,4 +578,42 @@ Master specification: [Twiggy_Genie_Master_Plan.md](../Twiggy_Genie_Master_Plan.
 
 ### Next Stage
 
-- **M6 Stage 6.2 — Streaming & Sync** (upgrade chat turn submission to SSE `text/event-stream` consuming `tool_end`, `cart_snapshot`, `preview`, `approval_required`, `order_event`, `message_delta`, `done`; reconnect/resync canonical snapshots; visual browser verification across desktop & mobile).
+- **M6 Stage 6.2 — Streaming & Sync** (completed below).
+
+---
+
+## M6 — Stage 6.2: Streaming & Sync (Gate M6)
+
+**Status:** DONE (2026-12-24; automated suites green; live Chrome visual check deferred because remote debugging is not enabled on host)  
+**Deliverables:**
+- Backend SSE sequencing & `tool_start`: [backend/app/api/chat.py](../backend/app/api/chat.py) (emits monotonic `id:` sequence numbers based on `agent_threads.last_event_seq * 100`, adding `tool_start` before every `tool_end`, plus `cart_snapshot`, `preview`, `approval_required`, `order_event`, `message_delta`, and `done`)
+- Frontend SSE parser & authenticated stream client: [frontend/src/api/sse.ts](../frontend/src/api/sse.ts) (`parseSseFrames` handling arbitrary chunk splits and `streamThreadTurn` sending `Authorization: Bearer` header — never query params — with `AbortSignal`)
+- Live streaming, cancellation & sync UI: [frontend/src/components/ChatWorkspace.tsx](../frontend/src/components/ChatWorkspace.tsx), [frontend/src/App.tsx](../frontend/src/App.tsx), [frontend/src/styles/app.css](../frontend/src/styles/app.css) (live `StreamingToolStatus` trace + incremental `message_delta` card, `Stop` button aborting stream with honest non-rollback notice + canonical refetch, `window` `"online"` reconnect resync, and manual cart-edit preview-invalidation notice)
+- Tests: [frontend/src/sse.test.tsx](../frontend/src/sse.test.tsx) (`3` tests covering split-chunk SSE frame parsing, live SSE streaming into chat & cart panel, manual-edit invalidation notice + thread refetch, and in-flight turn cancel with non-rollback resync)
+
+### Acceptance Criteria
+
+- [x] Sequenced SSE events (`id:`, `tool_start`, `tool_end`, `cart_snapshot`, `preview`, `approval_required`, `order_event`, `message_delta`, `done`) over authenticated `Authorization: Bearer` POST stream.
+- [x] Turn cancellation aborts in-flight stream, refetches canonical server state, and clearly discloses that completed server actions are not rolled back.
+- [x] Reconnect (`online` event) refetches canonical profile, cart, thread messages, and orders.
+- [x] Manual cart edits refetch thread state and warn when invalidating a pending agent confirmation.
+- [x] Backend and frontend dev servers booted cleanly together (`uvicorn` on `127.0.0.1:8000` + `vite` on `127.0.0.1:5173`).
+- [ ] Live Chrome visual inspection (`1280x800` desktop & `390x844` mobile) — **deferred**: `/home/hexa/.config/google-chrome/DevToolsActivePort` not present (enable Chrome remote debugging at `chrome://inspect/#remote-debugging` to run interactive visual checks).
+
+### Checks Actually Run & Exact Results
+
+- Frontend (`frontend/`):
+  - `pnpm lint` (`tsc --noEmit`) → exit `0`
+  - `pnpm test` (`vitest run`) → exit `0` (`2 passed (2)`, `7 passed (7)`)
+  - `pnpm build` (`vite build`) → exit `0` (`dist/assets/index-Dr38sSU1.js 324.34 kB`, `1.16s`)
+- Backend (`backend/`):
+  - `uv run ruff check . ../scripts/seed.py ../scripts/run_m5_dev_trials.py` → exit `0` (`All checks passed!`)
+  - `uv run mypy app` → exit `0` (`Success: no issues found in 52 source files`)
+  - `uv run pytest -v` → exit `0` (`66 passed, 2 warnings in 21.32s` — same 2 benign upstream warnings)
+- Dev servers booted and stopped cleanly:
+  - `uv run uvicorn app.main:app --host 127.0.0.1 --port 8000` (`StreamableHTTP session manager started`, `Application startup complete`)
+  - `pnpm dev --host 127.0.0.1 --port 5173` (`VITE v6.4.6 ready in 150 ms`)
+
+### Next Stage
+
+- **M7 Stage 7.1 — Evaluation Harness** (isolated fresh users, fixed clock, real HTTP `/mcp` + live agent model harness with independent DB/trace graders, reproducible JSON/CSV output, run metadata, and cost tracking).
