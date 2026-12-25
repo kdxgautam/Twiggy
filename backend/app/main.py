@@ -38,7 +38,7 @@ from app.api.voice import router as voice_router
 from app.auth.rate_limit import SlidingWindowRateLimiter
 from app.clock import Clock, SystemClock
 from app.config import Settings, get_settings
-from app.db.session import get_engine, make_session_factory
+from app.db.session import get_engine, make_session_factory, normalize_psycopg_url
 from app.errors import register_error_handlers
 from app.mcp.auth_middleware import MCPAuthMiddleware
 from app.mcp.server import create_mcp_server
@@ -63,7 +63,7 @@ class _ExactPathASGIRoute(BaseRoute):
 
 
 def _psycopg_conninfo(sqlalchemy_url: str) -> str:
-    return sqlalchemy_url.replace("postgresql+psycopg://", "postgresql://", 1)
+    return normalize_psycopg_url(sqlalchemy_url)
 
 
 def _prefer_ipv4() -> None:

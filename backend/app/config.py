@@ -20,6 +20,7 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql+psycopg://twiggy:twiggy@localhost:5439/twiggy_genie"
+    database_url_unpooled: str | None = None
     database_url_test: str = "postgresql+psycopg://twiggy:twiggy@localhost:5439/twiggy_genie_test"
 
     jwt_secret_key: SecretStr = SecretStr("local-dev-only-change-me")

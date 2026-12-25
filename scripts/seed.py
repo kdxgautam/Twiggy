@@ -89,6 +89,7 @@ def seed_database(
 ) -> dict[str, int]:
     _ensure_backend_on_path()
     from app.db.models import Dish, DishAllergen, Restaurant
+    from app.db.session import normalize_sqlalchemy_url
 
     restaurants, dishes = load_dataset_from_archive(archive_path, expected_sha256)
 
@@ -134,7 +135,12 @@ def seed_database(
     ]
     dish_ids = [d["id"] for d in dishes]
 
-    engine = create_engine(database_url, pool_pre_ping=True, future=True)
+    engine = create_engine(
+        normalize_sqlalchemy_url(database_url),
+        pool_pre_ping=True,
+        connect_args={"prepare_threshold": 0},
+        future=True,
+    )
     try:
         with Session(engine) as session, session.begin():
             r_stmt = pg_insert(Restaurant).values(restaurant_rows)
@@ -217,7 +223,8 @@ def main() -> int:
     parser.add_argument(
         "--database-url",
         type=str,
-        default=os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL),
+        default=os.environ.get("DATABASE_URL_UNPOOLED")
+        or os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL),
         help="SQLAlchemy PostgreSQL connection URL.",
     )
     parser.add_argument(

@@ -38,3 +38,4 @@ mlflow.db-wal
 .DS_Store
 .vscode/
 .idea/
+.neon

@@ -4,6 +4,7 @@
 .env
 .env.*
 !.env.example
+.neon
 *.zip
 data/raw
 evals/results

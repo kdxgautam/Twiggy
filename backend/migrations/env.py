@@ -10,15 +10,19 @@ from sqlalchemy import engine_from_config, pool
 
 from app.db import models  # noqa: F401 - register models on Base.metadata
 from app.db.base import Base
+from app.db.session import normalize_sqlalchemy_url
 
 config = context.config
 
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
-env_url = os.environ.get("DATABASE_URL")
+# Prefer direct (non-pooled) Neon URL for schema migrations.
+env_url = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("DATABASE_URL")
 if env_url:
-    config.set_main_option("sqlalchemy.url", env_url)
+    config.set_main_option(
+        "sqlalchemy.url", normalize_sqlalchemy_url(env_url).replace("%", "%%")
+    )
 
 target_metadata = Base.metadata
 
