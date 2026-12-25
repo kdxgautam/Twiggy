@@ -1,8 +1,32 @@
 # Twiggy Genie
 
-Policy-constrained food ordering backend and authenticated remote MCP server (`Streamable HTTP` at `/mcp`) for simulated ordering across six Indian cities.
+Policy-constrained food ordering backend, authenticated remote MCP server (`Streamable HTTP` at `/mcp`), and chat-first Genie web app for simulated ordering across six Indian cities.
 
-> **Current status:** **M0–M9 + M10 local submission readiness complete** (dataset audit, frozen contracts/ADRs, Python 3.12 + PostgreSQL scaffold, auth/profile, SQL-first catalogue discovery/ranking/conflicts, central policy engine, cart/checkout/orders/simulator, verified `/mcp` server with **18 tools**, LangGraph hybrid Genie agent with Vertex AI ADC support, chat-first React 19 + SSE web UI, live HTTP `/mcp` evaluation harness with uncontaminated `frozen_test` results, durable order SSE streaming + preference memory, Hinglish + IST time-of-day + LiveKit/Gnani voice ordering, production Dockerfiles, and clean secret/history audit). Cloud deployment and public repo push remain **pending explicit user authorization**. No real payments or orders: simulation only.
+> **Live Deployment (Cloud Run + Neon Lakebase Postgres):**
+> - **Web App (`twiggy-web`):** https://twiggy-web-cmwmtqckja-el.a.run.app
+> - **Backend API (`twiggy-api`):** https://twiggy-api-cmwmtqckja-el.a.run.app
+> - **Remote MCP Endpoint (`Streamable HTTP`):** `https://twiggy-api-cmwmtqckja-el.a.run.app/mcp`
+> - **Public GitHub Repo:** https://github.com/kdxgautam/Twiggy
+>
+> **Current status:** **M1–M6, G1–G3, and all 4 Bonus features complete and deployed live** (`107/107` backend tests, `12/12` frontend tests, **`68/68` live HTTP `/mcp` evals with `0` actual violations**). Cold starts apply after idle (`min-instances=0`). No real payments or orders: simulation only.
+
+## Feature Status
+
+| Requirement | Feature | Status | Notes |
+|---|---|---|---|
+| **M1** | Auth, 2-step profile signup, per-user isolation | Live | Argon2id + JWT; diet (`veg`, `nonveg`, `jain`, `eggetarian`), allergens, default budget, address |
+| **M2** | Commerce API (search, filters, ETA, menu, cart, lifecycle) | Live | SQL-first filters + phonetic/fuzzy typo fallback, Haversine ETA, closed-restaurant blocking, timestamp-reconciled lifecycle |
+| **M3** | Remote MCP server (`/mcp`, 18 tools, Streamable HTTP) | Live | All 8 mandatory + 10 extended tools, typed `inputSchema` & `outputSchema`, per-user Bearer auth, single-use `confirmation_id` |
+| **M4** | Genie LangGraph agent (multi-turn, clarify, preview-first) | Live | Fast-path + Superlinked DeepSeek Flash primary + Vertex AI Gemini fallback; asks 1 clarifying question; disarms confirm on pivots/follow-ups |
+| **M5** | Code-enforced guardrails | Live | Allergen & diet enforcement in SQL/policy, `> ₹2,000` two-stage approval, `restaurants.description` omitted from all payloads |
+| **M6** | Reproducible evals (`scripts/run_eval.py`) | Live | **`68/68` (100%)** across `all_40` (40), `synthetic` (10), `adversarial` (18); `0` actual violations |
+| **G1** | Streaming replies + readable tool-call trace | Live | SSE streaming (`tool_start`, `tool_end`, `cart_snapshot`, `done`) |
+| **G2** | Preference memory from past orders | Live | Soft ranking boost (`≤ +0.06`), `suggest_usual_order`, clear memory control |
+| **G3** | Live order tracking via SSE | Live | `GET /api/orders/{order_id}/events` with `Last-Event-ID` resume |
+| **Bonus 1** | Voice ordering (speech in/out) | Live (API) / Worker separate | LiveKit + Gnani (`en-IN` STT, `timbre-v2.5` TTS) + deterministic greeting WAV; token endpoint live on Cloud Run, worker runs via `livekit_agent` |
+| **Bonus 2** | Hinglish ordering | Live | Natural English/Hinglish detection & replies (`ADV-11` verified) |
+| **Bonus 3** | Group orders via shared link | Live | `/group/:shareToken`, guest adds without signup, host diet/allergen + single-restaurant lock, per-person bill splits |
+| **Bonus 4** | Time-of-day + weather-aware suggestions | Live | `Asia/Kolkata` meal slot + Open-Meteo live city weather (20-min cache, fail-open) |
 
 ## Local Setup
 
@@ -46,11 +70,27 @@ pnpm dev
 # Verification: pnpm lint && pnpm test && pnpm build
 ```
 
-## Authentication & Eval Token Contract
+## Authentication, Test Logins & Eval Token Contract
+
+### Test Logins (Live Cloud Run)
+
+- **Demo Web Account:**
+  - Email: `demo@twiggy.dev`
+  - Password: `TwiggyDemo123!`
+  - Profile: `veg`, excludes `peanut`, city `Bengaluru`, default budget `₹500`
+  - Or create any fresh account directly on https://twiggy-web-cmwmtqckja-el.a.run.app (minimal Email + Password signup followed by a 2nd-step food profile screen).
+
+### Eval Token Contract (Automated Tests & MCP Clients)
 
 Obtain a fresh isolated synthetic user and Bearer JWT (valid for `/mcp` and user-scoped commerce REST routes):
 
 ```bash
+# Live Cloud Run
+curl -sS -X POST https://twiggy-api-cmwmtqckja-el.a.run.app/api/eval/token \
+  -H "Content-Type: application/json" \
+  -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
+
+# Local dev
 curl -sS -X POST http://127.0.0.1:8000/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
@@ -220,15 +260,24 @@ uv run python ../scripts/run_eval.py \
 - All **13 MLflow runs** (10 imported historical + 1 scripted smoke + 2 live comparisons) and correlated cross-service traces (`genie.turn` / `baseline.turn` → `graph.*` → `llm.*` → `mcp.http_client.*` → `mcp.server.*` → `commerce.*`) are stored locally in `mlflow.db` (gitignored).
 - Cumulative estimated LLM spend (M0–M9.1): **`$1.611489 / $10.00`** approved cap.
 
-## Production Deployment Checklist (Cloud Run + Neon)
+## Production Deployment (Live on Cloud Run + Neon)
 
-Local Docker packaging is provided in [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf), and [.dockerignore](.dockerignore). **No cloud resources have been created yet** pending explicit authorization:
+Deployed to **Google Cloud Run (`asia-south1`)** backed by **Neon Lakebase Postgres** (`production` branch, `aws-ap-southeast-1`) using [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf), and [.dockerignore](.dockerignore):
 
-1. **Neon Postgres:** Run `alembic upgrade head` once against the **direct** (non-pooled) URL; serve Cloud Run from the **pooled** URL.
-2. **Secrets (Secret Manager, never in git/images):** `DATABASE_URL`, `JWT_SECRET_KEY`, `SUPERLINKED_API_URL`, `SUPERLINKED_API_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `GNANI_API_KEY`, and Vertex AI ADC service account / `GEMINI_API_KEY`.
-3. **Cloud Run Backend:** Stateless (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`), configure SSE request timeout (e.g. `300s`), `min-instances=0` (disclose cold starts on first hit), no public admin/reset/debug endpoints, keep `/api/eval/token` rate limiting enabled.
-4. **Cloud Run Frontend:** Build `frontend/Dockerfile` with `--build-arg VITE_API_BASE_URL=https://<backend-url>`; set backend `CORS_ORIGINS` to the deployed frontend origin.
-5. **Post-deploy Smoke Test:** Verify `/health`, `/ready`, `POST /api/eval/token`, live TCP `/mcp`, SSE order resume, and cross-user isolation with fresh eval profiles.
+1. **Neon Postgres:** Migrations (`0001`→`0003`) and deterministic seeding (`120` restaurants, `3,000` dishes) run once via the **direct** `DATABASE_URL_UNPOOLED`; Cloud Run serves traffic via the **pooled** `DATABASE_URL` (`-pooler`) with `prepare_threshold=0`.
+2. **Secrets (GCP Secret Manager, never in git/images):** `twiggy-database-url`, `twiggy-jwt-secret-key`, `twiggy-superlinked-api-url`, `twiggy-superlinked-api-key`, `twiggy-livekit-url`, `twiggy-livekit-api-key`, `twiggy-livekit-api-secret`, `twiggy-gnani-api-key`.
+3. **Cloud Run Backend (`twiggy-api`):** https://twiggy-api-cmwmtqckja-el.a.run.app (`1 CPU`, `1Gi`, `timeout=300s` for SSE, `min-instances=0`, `max-instances=5`, `roles/aiplatform.user` for Vertex AI fallback).
+4. **Cloud Run Frontend (`twiggy-web`):** https://twiggy-web-cmwmtqckja-el.a.run.app (`1 CPU`, `256Mi`, `min-instances=0`, built with `VITE_API_BASE_URL` pointing at `twiggy-api`).
+5. **Post-deploy Smoke Test (Verified Live):** `/ready` (`database: ok`), CORS preflight, `POST /api/eval/token`, catalogue search, LangGraph `AsyncPostgresSaver` thread creation, and live TCP `/mcp` (`18` tools with `inputSchema`+`outputSchema`, forged `place_order` rejected, `preview_order` → `place_order` → `track_order` → `cancel_order`).
+
+## AI Usage Log
+
+| Area | AI Tool / Model | How Used & Verified |
+|---|---|---|
+| **Runtime Genie Agent** | Superlinked `deepseek-ai/DeepSeek-V4.1-Flash-1017` (primary) + Vertex AI `gemini-3-flash-preview` (fallback) | Structured intent extraction and tool planning behind deterministic LangGraph phase allowlists (`place_order` and `approve_high_value_order` never exposed to LLM). |
+| **Voice Pipeline (M9)** | LiveKit Agents + Gnani (`en-IN` STT, `timbre-v2.5` TTS) | Real-time voice ordering with confidence/finality guards and pre-synthesized greeting WAV. |
+| **Coding & Architecture Assistance** | Antigravity AI coding assistant (Gemini) | Helped draft, refactor, review, and document backend/frontend code, migrations, MCP schemas, tests, and Cloud Run deployment commands. |
+| **Evaluation & Verification** | Deterministic pytest + Vitest + live HTTP `/mcp` harness (`scripts/run_eval.py`) | Every change was verified by code (`ruff`, `mypy`, `107/107` backend tests, `12/12` frontend tests, `68/68` live `/mcp` evals, live Cloud Run smoke test). No eval metric was estimated or fabricated. |
 
 ## Documentation
 
