@@ -1,4 +1,4 @@
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import App from "./App";
@@ -109,7 +109,68 @@ describe("Twiggy Genie Web UI (M6 Stage 6.1)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders accessible Sign in / Sign up form with validation", () => {
+  it("renders accessible Sign in / minimal Sign up followed by Step 2 food profile", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes("/api/auth/signup")) {
+        return new Response(JSON.stringify({ token: "signup-jwt-123", user_id: "u1" }), {
+          status: 201,
+        });
+      }
+      if (url.includes("/api/profile") && init?.method === "PATCH") {
+        return new Response(
+          JSON.stringify({
+            user_id: "u1",
+            diet: "jain",
+            canonical_allergens: ["peanut"],
+            raw_allergens: ["peanut"],
+            unsupported_allergens: [],
+            default_budget_inr: 500,
+            profile_version: 2,
+            default_address: {
+              city: "Bengaluru",
+              address_line: null,
+              lat: 12.97,
+              lng: 77.59,
+              using_city_centroid: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/profile")) {
+        return new Response(
+          JSON.stringify({
+            user_id: "u1",
+            diet: "jain",
+            canonical_allergens: ["peanut"],
+            raw_allergens: ["peanut"],
+            unsupported_allergens: [],
+            default_budget_inr: 500,
+            profile_version: 2,
+            default_address: {
+              city: "Bengaluru",
+              address_line: null,
+              lat: 12.97,
+              lng: 77.59,
+              using_city_centroid: true,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/cart")) {
+        return new Response(JSON.stringify({ ...baseCart, items: [] }), { status: 200 });
+      }
+      if (url.includes("/api/orders")) {
+        return new Response(JSON.stringify({ orders: [] }), { status: 200 });
+      }
+      if (url.includes("/api/chat/threads")) {
+        return new Response(JSON.stringify({ threads: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
     renderWithQuery(<App />);
     expect(screen.getByRole("heading", { name: /sign in to your account/i })).toBeInTheDocument();
     const emailInput = screen.getByLabelText(/email address/i);
@@ -121,11 +182,44 @@ describe("Twiggy Genie Web UI (M6 Stage 6.1)", () => {
     fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(/email address and password/i);
 
-    // Toggle to Sign up exposes diet radios and allergen checkboxes.
+    // Toggle to minimal Sign up: only Email + Password shown on Step 1.
     fireEvent.click(screen.getByRole("tab", { name: /sign up/i }));
-    expect(screen.getByRole("group", { name: /dietary preference/i })).toBeInTheDocument();
-    expect(screen.getByRole("group", { name: /allergens to strictly exclude/i })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /dietary preference/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("group", { name: /allergens to strictly exclude/i }),
+    ).not.toBeInTheDocument();
     expect(screen.getByLabelText(/^password/i)).toHaveAttribute("autocomplete", "new-password");
+
+    // Submitting valid email + password transitions to Step 2 ("Complete your food profile").
+    fireEvent.change(screen.getByLabelText(/email address/i), {
+      target: { value: "new@example.com" },
+    });
+    fireEvent.change(screen.getByLabelText(/^password/i), {
+      target: { value: "strongpass123" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /create account/i }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: /complete your food profile/i }),
+      ).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/step 2 of 2/i)).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: /dietary preference/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("group", { name: /allergens to strictly exclude/i }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("radio", { name: /jain/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: /peanut/i }));
+    fireEvent.click(screen.getByRole("button", { name: /save & start ordering/i }));
+
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/api/profile"),
+        expect.objectContaining({ method: "PATCH" }),
+      ),
+    );
   });
 
   it("renders authenticated 3-panel shell with Chat, Browse, Orders, and Live Cart", async () => {

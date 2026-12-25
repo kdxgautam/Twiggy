@@ -39,6 +39,7 @@ from app.config import Settings
 from app.errors import AppError
 from app.mcp.auth_middleware import MAX_MCP_BODY_BYTES
 from app.mcp.context import require_mcp_principal
+from app.mcp.schemas import MCP_TOOL_OUTPUT_SCHEMAS
 from app.observability.tracing import traced_span
 from app.profiles.preferences import (
     clear_preference_memory,
@@ -124,6 +125,9 @@ def create_mcp_server(
                 principal = require_mcp_principal()
                 with session_factory() as db:
                     data = fn(db, principal)
+                schema_cls = MCP_TOOL_OUTPUT_SCHEMAS.get(caller_name)
+                if schema_cls is not None:
+                    schema_cls.model_validate(data)
                 duration_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 span.set_attributes({"is_error": False, "duration_ms": duration_ms})
                 return _ok_result(data)
@@ -587,7 +591,7 @@ def create_mcp_server(
         name="suggest_time_of_day",
         description=(
             "Suggest eligible restaurants and dishes tailored to the current Asia/Kolkata (IST) "
-            "meal slot (breakfast/lunch/evening_snack/dinner/late_night). "
+            "meal slot (breakfast/lunch/evening_snack/dinner/late_night) and live city weather. "
             "Always enforces profile diet, allergens, and availability; never auto-orders."
         ),
         annotations=_READ_ONLY,
@@ -602,6 +606,16 @@ def create_mcp_server(
                 availability_mode=settings.availability_mode,
                 limit=limit,
             )
+        )
+
+    # Attach formal JSON outputSchema to tools/list without enabling FastMCP's
+    # automatic output validation on error CallToolResult(isError=True) payloads.
+    registered_tools = mcp._tool_manager.list_tools()
+    for tool in registered_tools:
+        if tool.name not in MCP_TOOL_OUTPUT_SCHEMAS:
+            raise AssertionError(f"Missing MCP output schema for tool '{tool.name}'.")
+        tool.__dict__["output_schema"] = MCP_TOOL_OUTPUT_SCHEMAS[tool.name].model_json_schema(
+            by_alias=True
         )
 
     return mcp

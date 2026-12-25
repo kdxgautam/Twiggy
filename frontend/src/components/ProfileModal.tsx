@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { AlertCircle, X } from "lucide-react";
+import { AlertCircle, ShieldCheck, X } from "lucide-react";
 import { api, AppApiError } from "../api/client";
 import {
   CANONICAL_ALLERGENS,
@@ -122,13 +122,25 @@ export function ProfileModal({
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
+          paddingBottom: "0.75rem",
+          borderBottom: "1px solid var(--border)",
           marginBlockEnd: "0.9rem",
         }}
       >
-        <h1 id={titleId} style={{ fontSize: "1.25rem" }}>
-          Profile &amp; Safety Settings
-        </h1>
-        <button type="button" className="btn btn-icon" onClick={onClose} aria-label="Close settings">
+        <div style={{ display: "flex", alignItems: "center", gap: "0.55rem" }}>
+          <span className="brand-icon-sm">
+            <ShieldCheck aria-hidden="true" size={16} />
+          </span>
+          <h1 id={titleId} style={{ fontSize: "1.2rem" }}>
+            Profile &amp; Safety Settings
+          </h1>
+        </div>
+        <button
+          type="button"
+          className="btn btn-icon btn-ghost"
+          onClick={onClose}
+          aria-label="Close settings"
+        >
           <X aria-hidden="true" size={18} />
         </button>
       </div>
@@ -182,27 +194,29 @@ export function ProfileModal({
           </div>
         </fieldset>
 
-        <div className="field">
-          <label htmlFor={cityId}>City</label>
-          <select id={cityId} value={city} onChange={(e) => setCity(e.target.value)}>
-            {SUPPORTED_CITIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </div>
+        <div className="field-grid-2">
+          <div className="field">
+            <label htmlFor={cityId}>City</label>
+            <select id={cityId} value={city} onChange={(e) => setCity(e.target.value)}>
+              {SUPPORTED_CITIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="field">
-          <label htmlFor={budgetId}>Default soft budget (INR)</label>
-          <input
-            id={budgetId}
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            value={budget}
-            onChange={(e) => setBudget(e.target.value.replace(/[^0-9]/g, ""))}
-          />
+          <div className="field">
+            <label htmlFor={budgetId}>Default soft budget (INR)</label>
+            <input
+              id={budgetId}
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              value={budget}
+              onChange={(e) => setBudget(e.target.value.replace(/[^0-9]/g, ""))}
+            />
+          </div>
         </div>
 
         <div className="field">
@@ -229,7 +243,7 @@ export function ProfileModal({
       <section
         aria-label="Preference memory"
         style={{
-          marginBlockStart: "1.25rem",
+          marginBlockStart: "1.2rem",
           paddingBlockStart: "1rem",
           borderBlockStart: "1px solid var(--border)",
           display: "flex",
@@ -238,7 +252,7 @@ export function ProfileModal({
         }}
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.5rem" }}>
-          <h2 style={{ fontSize: "1rem" }}>Preference Memory</h2>
+          <h2 style={{ fontSize: "0.98rem" }}>Preference Memory</h2>
           {onClearPreferences && preferences?.has_history && (
             <button
               type="button"
@@ -283,33 +297,35 @@ export function ProfileModal({
         )}
 
         {preferences?.has_history ? (
-          <div className="summary-lines nums">
-            <span>Favorite restaurant</span>
-            <span>
-              {preferences.favorite_restaurant
-                ? `${preferences.favorite_restaurant.name} (${preferences.favorite_restaurant.order_count}x)`
-                : "—"}
-            </span>
-            <span>Favorite cuisine</span>
-            <span>{preferences.favorite_cuisine ?? "—"}</span>
-            <span>Typical spend</span>
-            <span>
-              {preferences.typical_spend_inr !== null
-                ? `₹${preferences.typical_spend_inr.toFixed(2)}`
-                : "—"}
-            </span>
-            <span>Usual order hour (IST)</span>
-            <span>
-              {preferences.usual_order_hour_ist !== null
-                ? `${String(preferences.usual_order_hour_ist).padStart(2, "0")}:00`
-                : "—"}
-            </span>
-            <span>Preferred spice level</span>
-            <span>
-              {preferences.preferred_spice_level !== null
-                ? `${preferences.preferred_spice_level} / 5`
-                : "—"}
-            </span>
+          <div className="receipt-box">
+            <div className="summary-lines nums">
+              <span>Favorite restaurant</span>
+              <span>
+                {preferences.favorite_restaurant
+                  ? `${preferences.favorite_restaurant.name} (${preferences.favorite_restaurant.order_count}x)`
+                  : "—"}
+              </span>
+              <span>Favorite cuisine</span>
+              <span>{preferences.favorite_cuisine ?? "—"}</span>
+              <span>Typical spend</span>
+              <span>
+                {preferences.typical_spend_inr !== null
+                  ? `₹${preferences.typical_spend_inr.toFixed(2)}`
+                  : "—"}
+              </span>
+              <span>Usual order hour (IST)</span>
+              <span>
+                {preferences.usual_order_hour_ist !== null
+                  ? `${String(preferences.usual_order_hour_ist).padStart(2, "0")}:00`
+                  : "—"}
+              </span>
+              <span>Preferred spice level</span>
+              <span>
+                {preferences.preferred_spice_level !== null
+                  ? `${preferences.preferred_spice_level} / 5`
+                  : "—"}
+              </span>
+            </div>
           </div>
         ) : (
           <p className="hint">No active preference memory yet.</p>

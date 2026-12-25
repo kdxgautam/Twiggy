@@ -19,8 +19,10 @@ from pydantic import SecretStr  # noqa: E402
 from scripts.seed import DEFAULT_ARCHIVE, seed_database  # noqa: E402
 
 from app.agent.llm import (  # noqa: E402
+    FallbackModelAdapter,
     GeminiModelAdapter,
     ModelAdapter,
+    OpenAICompatibleModelAdapter,
     ScriptedModelAdapter,
 )
 from app.config import Settings  # noqa: E402
@@ -49,10 +51,49 @@ def _prefer_ipv4() -> None:
     socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
 
 
+def _resolve_model_id(args: argparse.Namespace, cfg: Settings) -> str:
+    if args.provider == "scripted":
+        return "scripted-test"
+    if args.model:
+        return str(args.model)
+    if args.provider == "superlinked":
+        return cfg.superlinked_model
+    return cfg.llm_model
+
+
 def _make_adapter_factory(args: argparse.Namespace, cfg: Settings) -> Any:
     def _factory(_spec: EvalScenarioSpec) -> ModelAdapter:
         if args.provider == "scripted":
             return ScriptedModelAdapter()
+        if args.provider == "superlinked":
+            if (
+                not cfg.superlinked_api_url
+                or not cfg.superlinked_api_url.strip()
+                or cfg.superlinked_api_key is None
+                or not cfg.superlinked_api_key.get_secret_value().strip()
+            ):
+                raise RuntimeError(
+                    "SUPERLINKED_API_URL and SUPERLINKED_API_KEY are required for "
+                    "--provider superlinked."
+                )
+            primary = OpenAICompatibleModelAdapter(
+                base_url=cfg.superlinked_api_url,
+                api_key=cfg.superlinked_api_key.get_secret_value(),
+                model_id=args.model or cfg.superlinked_model,
+                temperature=args.temperature,
+                timeout_seconds=cfg.superlinked_timeout_seconds,
+                provider="superlinked",
+            )
+            if cfg.google_genai_use_vertexai and cfg.google_cloud_project:
+                fallback = GeminiModelAdapter(
+                    use_vertexai=True,
+                    project=args.project or cfg.google_cloud_project,
+                    location=args.location or cfg.google_cloud_location,
+                    model_id=cfg.llm_model,
+                    temperature=args.temperature,
+                )
+                return FallbackModelAdapter(primary=primary, fallback=fallback)
+            return primary
         if args.provider == "vertexai_adc":
             return GeminiModelAdapter(
                 use_vertexai=True,
@@ -109,7 +150,7 @@ async def _run(args: argparse.Namespace) -> int:
         agent_mode=args.agent,
         transport=args.transport,
         model_provider=args.provider,
-        model_id="scripted-test" if args.provider == "scripted" else args.model,
+        model_id=_resolve_model_id(args, cfg),
         temperature=args.temperature,
         max_usd_cap=args.max_usd,
         pause_seconds=args.pause_seconds,
@@ -160,12 +201,12 @@ def main() -> int:
     parser.add_argument("--transport", choices=("http_mcp", "inprocess"), default="http_mcp")
     parser.add_argument(
         "--provider",
-        choices=("scripted", "vertexai_adc", "gemini_api"),
+        choices=("scripted", "superlinked", "vertexai_adc", "gemini_api"),
         default="scripted",
     )
     parser.add_argument("--project", default="project-2d06ae6e-1f76-495e-809")
     parser.add_argument("--location", default="global")
-    parser.add_argument("--model", default="gemini-3-flash-preview")
+    parser.add_argument("--model", default=None)
     parser.add_argument("--temperature", type=float, default=0.0)
     parser.add_argument("--repetitions", type=int, default=1)
     parser.add_argument("--max-usd", type=float, default=0.0)

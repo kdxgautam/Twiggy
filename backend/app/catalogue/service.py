@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import difflib
+import re
 import uuid
 from collections import Counter, defaultdict
 from collections.abc import Sequence
@@ -35,6 +37,42 @@ from app.profiles.service import get_profile
 
 AvailabilityMode = Literal["challenge", "schedule"]
 SortBy = Literal["relevance", "rating", "eta", "price"]
+
+_FUZZY_SKIP_TOKENS = frozenset(
+    {"spicy", "mild", "cheap", "fast", "quick", "hot", "cold", "best", "good", "nice"}
+)
+_REPEATED_CHAR_RE = re.compile(r"([a-z])\1+")
+
+
+def _normalize_phonetic_token(token: str) -> str:
+    return _REPEATED_CHAR_RE.sub(r"\1", token.replace("ee", "i").replace("oo", "u"))
+
+
+def _fuzzy_matches_query(query: str, dish_name: str, cuisine: str) -> bool:
+    q_tokens = re.findall(r"[a-z0-9]+", query.lower())
+    if not q_tokens or any(tok in _FUZZY_SKIP_TOKENS for tok in q_tokens):
+        return False
+
+    target_tokens = re.findall(r"[a-z0-9]+", f"{dish_name} {cuisine}".lower())
+    if not target_tokens:
+        return False
+
+    for qt in q_tokens:
+        qt_norm = _normalize_phonetic_token(qt)
+        matched = any(
+            qt == tt
+            or (len(qt) >= 4 and qt_norm == _normalize_phonetic_token(tt))
+            or (len(qt) >= 4 and qt in tt)
+            or (
+                len(qt) >= 4
+                and abs(len(qt) - len(tt)) <= 2
+                and difflib.SequenceMatcher(None, qt, tt).ratio() >= 0.78
+            )
+            for tt in target_tokens
+        )
+        if not matched:
+            return False
+    return True
 
 
 def _load_allergens_by_dish(db: Session, dish_ids: Sequence[str]) -> dict[str, list[str]]:
@@ -118,7 +156,7 @@ def search_restaurants(
 
     eff_diet = effective_diet(profile.diet, diet)
     excluded_canonical, unsupported = merge_excluded_allergens(profile, exclude_allergens)
-    applied_filters = {
+    applied_filters: dict[str, Any] = {
         "city": target_city,
         "query": query.strip() if query else None,
         "cuisine": cuisine.strip() if cuisine else None,
@@ -199,6 +237,21 @@ def search_restaurants(
     stmt = stmt.order_by(Restaurant.id, Dish.rating.desc(), Dish.price_paise.asc(), Dish.id.asc())
 
     rows = db.execute(stmt).all()
+    if not rows and cleaned_query:
+        fallback_stmt = (
+            select(Restaurant, Dish)
+            .join(Dish, Dish.restaurant_id == Restaurant.id)
+            .where(*r_filters, *d_filters)
+            .order_by(Restaurant.id, Dish.rating.desc(), Dish.price_paise.asc(), Dish.id.asc())
+        )
+        fuzzy_rows = [
+            row
+            for row in db.execute(fallback_stmt).all()
+            if _fuzzy_matches_query(cleaned_query, row[1].name, row[0].cuisine)
+        ]
+        if fuzzy_rows:
+            rows = fuzzy_rows
+            applied_filters["fuzzy_query_fallback"] = True
     if not rows:
         conflict_summary = analyze_zero_matches(
             db,

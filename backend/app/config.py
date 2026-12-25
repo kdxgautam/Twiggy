@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_ROOT_ENV = Path(__file__).resolve().parent.parent.parent / ".env"
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_ROOT_ENV, ".env"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -31,8 +34,13 @@ class Settings(BaseSettings):
     google_genai_use_vertexai: bool = False
     google_cloud_project: str | None = None
     google_cloud_location: str = "global"
+    superlinked_api_url: str | None = None
+    superlinked_api_key: SecretStr | None = None
+    superlinked_model: str = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    superlinked_timeout_seconds: float = 8.0
     llm_model: str = "gemini-3-flash-preview"
     llm_temperature: float = 0.0
+    llm_thinking_level: Literal["minimal", "low", "medium", "high"] | None = "minimal"
     llm_budget_cap_usd: float = 10.0
 
     dataset_archive_path: str = "./1797832421911-twiggy_genie_v1.zip"

@@ -33,9 +33,9 @@ class EvalTokenResponse(BaseModel):
 class SignupRequest(BaseModel):
     email: str
     password: str = Field(min_length=8)
-    diet: str
+    diet: str = "veg"
     allergens: list[str] = Field(default_factory=list)
-    city: str
+    city: str = "Bengaluru"
     default_budget_inr: int | None = None
     address_line: str | None = None
     lat: float | None = None

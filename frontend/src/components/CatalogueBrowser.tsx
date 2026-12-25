@@ -5,14 +5,33 @@ import {
   Clock,
   Flame,
   Plus,
+  RotateCcw,
   Search,
   Star,
 } from "lucide-react";
 import { api, AppApiError } from "../api/client";
-import type { DishSummary } from "../types/api";
+import { getDishId, type DishSummary } from "../types/api";
 
 interface CatalogueBrowserProps {
   onAddToCart: (dishId: string, replaceCart?: boolean) => Promise<void>;
+}
+
+const CUISINE_PILLS = [
+  "",
+  "South Indian",
+  "North Indian",
+  "Biryani",
+  "Chinese",
+  "Street Food",
+  "Healthy",
+  "Seafood",
+  "Desserts",
+] as const;
+
+function vegMarkClass(vegType: DishSummary["veg_type"]): string {
+  if (vegType === "egg") return "veg-mark veg-mark-egg";
+  if (vegType === "nonveg") return "veg-mark veg-mark-nonveg";
+  return "veg-mark";
 }
 
 export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
@@ -34,7 +53,6 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
   const replaceDialogRef = useRef<HTMLDialogElement>(null);
 
   const qId = useId();
-  const cId = useId();
   const pId = useId();
   const eId = useId();
   const sId = useId();
@@ -45,25 +63,48 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
     queryFn: () => api.searchRestaurants({ ...submitted, limit: 12 }),
   });
 
-  function handleSearch(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
+  const hasFilters = Boolean(
+    query || cuisine || maxPrice || maxEta || spiceMin || Object.keys(submitted).length > 0,
+  );
+
+  function applySearch(nextCuisine?: string) {
+    const activeCuisine = nextCuisine !== undefined ? nextCuisine : cuisine;
     setSubmitted({
       query: query.trim() || undefined,
-      cuisine: cuisine.trim() || undefined,
+      cuisine: activeCuisine.trim() || undefined,
       max_price_inr: maxPrice ? Number.parseInt(maxPrice, 10) : undefined,
       max_eta_minutes: maxEta ? Number.parseInt(maxEta, 10) : undefined,
       spice_min: spiceMin ? Number.parseInt(spiceMin, 10) : undefined,
     });
   }
 
+  function handleSearch(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    applySearch();
+  }
+
+  function handleReset() {
+    setQuery("");
+    setCuisine("");
+    setMaxPrice("");
+    setMaxEta("");
+    setSpiceMin("");
+    setSubmitted({});
+  }
+
   async function tryAdd(dish: DishSummary, replaceCart = false) {
+    const dishId = getDishId(dish);
+    if (!dishId) {
+      setActionError("Missing dish ID for this item.");
+      return;
+    }
     setActionError(null);
-    setAddingDishId(dish.dish_id);
+    setAddingDishId(dishId);
     try {
-      await onAddToCart(dish.dish_id, replaceCart);
+      await onAddToCart(dishId, replaceCart);
     } catch (err) {
       if (err instanceof AppApiError && err.code === "RESTAURANT_MISMATCH") {
-        setPendingReplaceDishId(dish.dish_id);
+        setPendingReplaceDishId(dishId);
         replaceDialogRef.current?.showModal();
       } else if (err instanceof AppApiError) {
         setActionError(`${err.code}: ${err.message}`);
@@ -99,11 +140,38 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
 
   return (
     <section className="panel-scroll" aria-label="Browse eligible restaurants and dishes">
-      <div>
-        <h1 style={{ fontSize: "1.2rem" }}>Browse Safe Menu</h1>
-        <p className="hint">
-          Grounded directly from PostgreSQL with your profile diet and allergen rules enforced.
-        </p>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: "0.75rem", flexWrap: "wrap" }}>
+        <div>
+          <h1 style={{ fontSize: "1.3rem" }}>Browse Safe Menu</h1>
+          <p className="hint">
+            Filtered directly in PostgreSQL using your active diet and allergen guardrails.
+          </p>
+        </div>
+        {data && (
+          <span className="badge nums">
+            {data.results.length} restaurant{data.results.length === 1 ? "" : "s"} shown
+          </span>
+        )}
+      </div>
+
+      <div className="cuisine-pills" role="group" aria-label="Quick cuisine filters">
+        {CUISINE_PILLS.map((item) => {
+          const active = (cuisine || "") === item;
+          return (
+            <button
+              key={item || "all"}
+              type="button"
+              className={`cuisine-pill ${active ? "cuisine-pill-active" : ""}`}
+              aria-pressed={active}
+              onClick={() => {
+                setCuisine(item);
+                applySearch(item);
+              }}
+            >
+              {item || "All cuisines"}
+            </button>
+          );
+        })}
       </div>
 
       <search>
@@ -116,16 +184,6 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="e.g. Dosa, Paneer"
-            />
-          </div>
-          <div className="field">
-            <label htmlFor={cId}>Cuisine</label>
-            <input
-              id={cId}
-              type="text"
-              value={cuisine}
-              onChange={(e) => setCuisine(e.target.value)}
-              placeholder="South Indian"
             />
           </div>
           <div className="field">
@@ -160,11 +218,22 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
               <option value="5">5</option>
             </select>
           </div>
-          <div style={{ display: "flex", alignItems: "flex-end" }}>
-            <button type="submit" className="btn btn-primary" style={{ width: "100%" }}>
-              <Search aria-hidden="true" size={16} />
+          <div style={{ display: "flex", alignItems: "flex-end", gap: "0.4rem" }}>
+            <button type="submit" className="btn btn-primary" style={{ flex: 1 }}>
+              <Search aria-hidden="true" size={15} />
               <span>Filter</span>
             </button>
+            {hasFilters && (
+              <button
+                type="button"
+                className="btn btn-icon"
+                aria-label="Reset filters"
+                title="Reset filters"
+                onClick={handleReset}
+              >
+                <RotateCcw aria-hidden="true" size={15} />
+              </button>
+            )}
           </div>
         </form>
       </search>
@@ -199,63 +268,77 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
       {data && data.results.length > 0 && (
         <div className="card-grid">
           {data.results.map((rest) => (
-            <article key={rest.restaurant_id} className="card">
+            <article key={rest.restaurant_id} className="card card-restaurant">
               <div style={{ display: "flex", justifyContent: "space-between", gap: "0.5rem" }}>
                 <div>
-                  <h2 style={{ fontSize: "1.05rem" }}>{rest.name}</h2>
+                  <h2 style={{ fontSize: "1.06rem" }}>{rest.name}</h2>
                   <p className="hint">
                     {rest.cuisine} · {rest.city} · {rest.open_hours}
                   </p>
                 </div>
-                <span className="badge nums">
-                  <Star aria-hidden="true" size={13} />
+                <span className="rating-pill nums">
+                  <Star aria-hidden="true" size={12} fill="currentColor" />
                   {rest.rating.toFixed(1)}
                 </span>
               </div>
 
               <div className="chip-row">
                 <span className="badge nums">
-                  <Clock aria-hidden="true" size={13} />
-                  {rest.estimated_eta_minutes} min ETA
+                  <Clock aria-hidden="true" size={12} />
+                  {rest.estimated_eta_minutes} min
                 </span>
                 <span className="badge nums">From ₹{rest.min_price_inr.toFixed(0)}</span>
-                {rest.using_city_centroid && <span className="badge">Approx. centroid ETA</span>}
+                {rest.using_city_centroid && <span className="badge">Centroid ETA</span>}
               </div>
 
               <div>
-                {rest.top_dishes.map((dish) => (
-                  <div key={dish.dish_id} className="dish-row">
-                    <div>
-                      <strong>{dish.name}</strong>
-                      <div className="chip-row" style={{ marginBlockStart: "0.2rem" }}>
+                {rest.top_dishes.map((dish, dIdx) => {
+                  const dishId = getDishId(dish);
+                  return (
+                  <div key={dishId || `${rest.restaurant_id}-${dIdx}`} className="dish-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="dish-title-row">
+                        <span
+                          className={vegMarkClass(dish.veg_type)}
+                          title={dish.jain_friendly ? "Jain veg" : dish.veg_type}
+                          aria-hidden="true"
+                        />
+                        <strong style={{ fontSize: "0.9rem" }}>{dish.name}</strong>
+                      </div>
+                      <div className="chip-row" style={{ marginBlockStart: "0.28rem" }}>
                         <span className="badge badge-brand nums">
                           ₹{dish.price_inr.toFixed(0)}
                         </span>
                         <span className="badge">{dish.jain_friendly ? "jain" : dish.veg_type}</span>
                         <span className="badge nums">
-                          <Flame aria-hidden="true" size={12} />
+                          <Flame aria-hidden="true" size={11} />
                           {dish.spice_level}
                         </span>
                       </div>
                       {dish.allergens.length > 0 && (
-                        <p className="hint">Allergens: {dish.allergens.join(", ")}</p>
+                        <p className="hint" style={{ marginTop: "0.22rem", fontSize: "0.75rem" }}>
+                          Allergens: {dish.allergens.join(", ")}
+                        </p>
                       )}
                       {dish.duplicate_name_notice && (
-                        <p className="hint">ID: {dish.dish_id} (duplicate dish name)</p>
+                        <p className="hint" style={{ fontSize: "0.74rem" }}>
+                          ID: {dishId} (duplicate dish name)
+                        </p>
                       )}
                     </div>
                     <button
                       type="button"
                       className="btn btn-sm btn-primary"
-                      aria-label={`Add ${dish.name} (${dish.dish_id}) to cart`}
-                      disabled={addingDishId === dish.dish_id}
+                      aria-label={`Add ${dish.name} (${dishId}) to cart`}
+                      disabled={!dishId || addingDishId === dishId}
                       onClick={() => void tryAdd(dish)}
                     >
                       <Plus aria-hidden="true" size={14} />
                       <span>Add</span>
                     </button>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             </article>
           ))}
@@ -271,10 +354,10 @@ export function CatalogueBrowser({ onAddToCart }: CatalogueBrowserProps) {
           if (replaceDialogRef.current) replaceDialogRef.current.returnValue = "";
         }}
       >
-        <h1 id={dlgTitleId} style={{ fontSize: "1.15rem", marginBlockEnd: "0.5rem" }}>
+        <h1 id={dlgTitleId} style={{ fontSize: "1.18rem", marginBlockEnd: "0.5rem" }}>
           Switch restaurant?
         </h1>
-        <p style={{ marginBlockEnd: "1rem" }}>
+        <p className="hint" style={{ fontSize: "0.9rem", marginBlockEnd: "1.1rem" }}>
           Your cart currently contains items from another restaurant. Adding this dish will
           replace your existing cart.
         </p>

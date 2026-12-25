@@ -11,7 +11,11 @@ Security and safety invariants:
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import contextvars
+import json
+import re
 import uuid
 from collections.abc import Callable, Coroutine
 from typing import Any, Literal, TypedDict, cast
@@ -20,8 +24,8 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import StateNode
 from pydantic import BaseModel, Field
 
-from app.agent.intent import MergedIntent, merge_intent
-from app.agent.llm import PROMPT_VERSION, ModelAdapter, TokenUsage
+from app.agent.intent import MergedIntent, merge_intent, try_fast_path_intent
+from app.agent.llm import PROMPT_VERSION, ModelAdapter, ScriptedModelAdapter, TokenUsage
 from app.agent.mcp_bridge import MCPToolBridge, ToolTraceEntry
 from app.auth.security import Principal
 from app.observability.tracing import (
@@ -43,6 +47,7 @@ GeniePhase = Literal[
 ]
 
 MAX_HISTORY_MESSAGES = 20
+_RESTAURANT_ID_RE = re.compile(r"^R\d+$", re.IGNORECASE)
 
 _CONSENT_GATED_TOOLS = frozenset({"place_order", "approve_high_value_order"})
 _CART_READ_OR_MUTATE_TOOLS = frozenset(
@@ -93,10 +98,20 @@ PHASE_ALLOWED_TOOLS: dict[str, frozenset[str]] = {
     "POST_ORDER": frozenset({"track_order", "cancel_order", "view_cart"}),
 }
 
-# Keep Principal strictly in request-scoped contextvars — never in graph state or checkpoints.
+# Keep Principal and SSE queue strictly in request-scoped contextvars — never in checkpoints.
 _active_principal: contextvars.ContextVar[Principal | None] = contextvars.ContextVar(
     "genie_active_principal", default=None
 )
+_active_sse_queue: contextvars.ContextVar[asyncio.Queue[tuple[str, dict[str, Any]]] | None] = (
+    contextvars.ContextVar("genie_active_sse_queue", default=None)
+)
+
+
+def _emit_live_event(event: str, data: dict[str, Any]) -> None:
+    q = _active_sse_queue.get()
+    if q is not None:
+        with contextlib.suppress(asyncio.QueueFull):
+            q.put_nowait((event, data))
 
 
 def _require_principal() -> Principal:
@@ -125,35 +140,43 @@ def _cart_items(cart_snapshot: dict[str, Any] | None) -> list[dict[str, Any]]:
     return raw if isinstance(raw, list) else []
 
 
+def _fmt_inr(amount: float) -> str:
+    val = float(amount)
+    if val.is_integer():
+        return f"₹{int(val)}"
+    return f"₹{val:.2f}"
+
+
 def _format_conflict_summary(zero_summary: dict[str, Any]) -> str:
     hard = zero_summary.get("hard_constraints_preserved") or {}
-    city = hard.get("city", "your city")
-    diet = hard.get("effective_diet", "your diet")
-    allergens = hard.get("effective_excluded_allergens") or []
-    allergen_note = (
-        f", excluding {', '.join(str(a) for a in allergens)}" if allergens else ""
-    )
+    city = str(hard.get("city", "your city"))
     alts = zero_summary.get("negotiable_alternatives") or []
-    alt_parts: list[str] = []
-    for alt in alts[:2]:
-        relax = str(alt.get("relaxation", "")).replace("RELAX_", "").replace("_", " ").lower()
-        count = int(alt.get("matching_dish_count", 0))
-        samples = alt.get("sample_dishes") or []
-        sample_txt = ", ".join(
-            f"{s.get('dish_name')} (INR {s.get('price_inr')})" for s in samples[:2]
-        )
-        if relax and count > 0:
-            detail = f": e.g., {sample_txt}" if sample_txt else ""
-            alt_parts.append(f"relaxing {relax} ({count} options{detail})")
-    alt_sentence = (
-        f" Safe alternatives without relaxing hard rules include {'; '.join(alt_parts)}."
-        if alt_parts
-        else ""
-    )
+    seen_names: set[str] = set()
+    options: list[str] = []
+    for alt in alts:
+        for s in alt.get("sample_dishes") or []:
+            name = str(s.get("dish_name") or "").strip()
+            if not name or name.lower() in seen_names:
+                continue
+            seen_names.add(name.lower())
+            price = s.get("price_inr")
+            if price is not None:
+                options.append(f"- **{name}** — {_fmt_inr(float(price))}")
+            else:
+                options.append(f"- **{name}**")
+            if len(options) >= 3:
+                break
+        if len(options) >= 3:
+            break
+
+    opening = f"No exact match in {city} fits your dietary and allergen rules right now."
+    if not options:
+        return f"{opening}\n\nTry a different dish, cuisine, or budget?"
+    bullets = "\n".join(options)
     return (
-        f"I couldn't find an eligible match in {city} while keeping your dietary and allergen "
-        f"rules ({diet}{allergen_note}, open restaurants only).{alt_sentence} "
-        "Would you like to adjust a soft preference like budget, ETA, cuisine, or spice level?"
+        f"{opening}\n\n"
+        f"**Safe options you can order instead:**\n{bullets}\n\n"
+        "Want me to add one of these, or try a different dish or budget?"
     )
 
 
@@ -162,29 +185,67 @@ def _format_preview_reply(
 ) -> str:
     rest_name = str((preview.get("restaurant") or {}).get("name", "the restaurant"))
     items = preview.get("items") or []
-    item_summary = ", ".join(
-        f"{int(i.get('quantity', 1))}x {i.get('name', i.get('dish_id', 'item'))}" for i in items
-    )
+    item_lines = [
+        f"- {int(i.get('quantity', 1))}× {i.get('name', i.get('dish_id', 'item'))}"
+        for i in items
+    ]
     total = float((preview.get("pricing") or {}).get("total_inr", 0.0))
     eta = int((preview.get("eta") or {}).get("estimated_eta_minutes", 0))
     hv = bool(preview.get("requires_high_value_approval", False))
     prefix = (
         "Your cart changed since the previous preview, so I refreshed it without placing "
-        "an order. "
+        "an order.\n\n"
         if stale_invalidated
         else ""
     )
+    items_block = "\n".join([*item_lines, f"- **Total:** {_fmt_inr(total)} · **ETA:** {eta} min"])
     if hv:
-        return (
-            f"{prefix}Order preview ready from {rest_name}: {item_summary}. "
-            f"Total: INR {total:.2f}, ETA: {eta} min. "
-            "Because this total is above INR 2,000, reply 'yes' to review and then give a "
+        cta = (
+            "Because this total is above ₹2,000, reply **yes** to review and then give a "
             "second explicit high-value approval before placement."
         )
+    else:
+        cta = "Reply **yes** to place this simulated order, or tell me what to change."
+    return f"{prefix}**Order preview — {rest_name}**\n{items_block}\n\n{cta}"
+
+
+def _format_time_of_day_reply(payload: dict[str, Any]) -> str:
+    slot = str(payload.get("meal_slot") or "mealtime").replace("_", " ").title()
+    weather = payload.get("weather")
+    weather_label = (
+        str(weather.get("label")) if isinstance(weather, dict) and weather.get("label") else ""
+    )
+    header = f"**{slot} picks · {weather_label}**" if weather_label else f"**{slot} picks**"
+    greeting = str(payload.get("greeting") or "").strip()
+    suggestions = payload.get("suggestions") or []
+    lines: list[str] = []
+    for rest in suggestions[:5]:
+        if not isinstance(rest, dict):
+            continue
+        rest_name = str(rest.get("name") or "Restaurant")
+        eta = rest.get("estimated_eta_minutes")
+        eta_txt = f" (~{int(eta)} min)" if eta is not None else ""
+        top_dishes = rest.get("top_dishes") or []
+        if top_dishes and isinstance(top_dishes[0], dict):
+            d = top_dishes[0]
+            d_name = str(d.get("name") or "Dish")
+            price = d.get("price_inr")
+            price_txt = f" — {_fmt_inr(float(price))}" if price is not None else ""
+            lines.append(f"- **{d_name}**{price_txt} · {rest_name}{eta_txt}")
+        else:
+            cuisine = str(rest.get("cuisine") or "")
+            lines.append(f"- **{rest_name}** ({cuisine}){eta_txt}")
+
+    if not lines:
+        return (
+            f"{header}\n{greeting}\n\n"
+            "No eligible restaurants matched your dietary and allergen rules right now."
+        )
+    bullets = "\n".join(lines)
     return (
-        f"{prefix}Order preview ready from {rest_name}: {item_summary}. "
-        f"Total: INR {total:.2f}, ETA: {eta} min. "
-        "Please confirm with 'yes' to place this simulated order, or tell me what to change."
+        f"{header}\n{greeting}\n\n"
+        f"{bullets}\n\n"
+        "Tell me which dish you'd like to add to your cart!"
     )
 
 
@@ -261,6 +322,19 @@ class GenieWorkflow:
         if self._model_provider is not None:
             return self._model_provider()
         return self._model
+
+    async def _call_tool_live(
+        self,
+        principal: Principal,
+        tool_name: str,
+        arguments: dict[str, Any],
+    ) -> tuple[bool, dict[str, Any], ToolTraceEntry]:
+        _emit_live_event("tool_start", {"tool_name": tool_name, "arguments": arguments})
+        is_err, payload, entry = await self._bridge.call_tool(principal, tool_name, arguments)
+        _emit_live_event("tool_end", entry.model_dump())
+        if not is_err and tool_name in _CART_MUTATION_TOOLS:
+            _emit_live_event("cart_snapshot", payload)
+        return is_err, payload, entry
 
     def _append_assistant_msg(
         self, state: GenieGraphState, reply: str
@@ -435,12 +509,23 @@ class GenieWorkflow:
                 prev_phase = "DISCOVERY"
 
         summary = "; ".join(f"{m['role']}: {m['content']}" for m in messages[-6:-1])
-        extracted, usage = self._get_model().extract_intent(
-            user_message=user_message,
-            profile=profile,
-            previous_intent=prev_intent,
-            conversation_summary=summary,
+        model = self._get_model()
+        fast_intent = (
+            try_fast_path_intent(user_message, phase=prev_phase)
+            if not isinstance(model, ScriptedModelAdapter)
+            else None
         )
+        if fast_intent is not None:
+            extracted = fast_intent
+            usage = TokenUsage(model_id=model.model_id)
+        else:
+            extracted, usage = await asyncio.to_thread(
+                model.extract_intent,
+                user_message=user_message,
+                profile=profile,
+                previous_intent=prev_intent,
+                conversation_summary=summary,
+            )
         merged = merge_intent(
             prev_intent,
             extracted,
@@ -462,15 +547,34 @@ class GenieWorkflow:
             and prev_phase == "AWAITING_HIGH_VALUE_APPROVAL"
             and pending_conf_id is not None
         ):
-            if pending_conf_id is not None and pending_hv:
+            if (
+                prev_phase == "AWAITING_HIGH_VALUE_APPROVAL"
+                and pending_conf_id is not None
+                and pending_hv
+            ):
                 next_route = "approve_and_place"
             elif items:
                 next_route = "preview"
             else:
                 next_route = "clarify"
         elif action == "confirm":
+            last_assistant_msg = next(
+                (
+                    m.get("content", "").strip()
+                    for m in reversed(messages[:-1])
+                    if m.get("role") == "assistant"
+                ),
+                "",
+            )
             if prev_phase == "AWAITING_CONFIRMATION" and pending_conf_id is not None:
                 next_route = "request_high_value_approval" if pending_hv else "place_order"
+            elif (
+                prev_phase == "DISCOVERY"
+                and not stale_invalidated
+                and last_assistant_msg.endswith("?")
+            ):
+                phase_out = "DISCOVERY"
+                next_route = "discovery_or_edit"
             elif items:
                 # Never place without an active valid preview (covers "yes" with no preview
                 # and stale confirmation invalidation after external cart edits).
@@ -487,7 +591,19 @@ class GenieWorkflow:
             phase_out = "CART_EDIT"
             next_route = "discovery_or_edit"
         elif action == "unknown":
-            next_route = "clarify"
+            if prev_phase == "CLARIFY" and not isinstance(model, ScriptedModelAdapter):
+                merged = merged.model_copy(
+                    update={
+                        "action": "search",
+                        "soft_preferences": list(
+                            dict.fromkeys([*merged.soft_preferences, "time_of_day_weather"])
+                        ),
+                    }
+                )
+                phase_out = "DISCOVERY"
+                next_route = "discovery_or_edit"
+            else:
+                next_route = "clarify"
         else:
             phase_out = "DISCOVERY"
             next_route = "discovery_or_edit"
@@ -544,6 +660,10 @@ class GenieWorkflow:
             return {
                 "phase": "CLARIFY",
                 "pending_question": reply,
+                "pending_confirmation_id": None,
+                "pending_confirmation_total_inr": None,
+                "pending_requires_high_value_approval": False,
+                "pending_cart_version": None,
                 "turn_reply": reply,
                 "turn_tool_trace": trace,
                 "turn_stopped_reason": f"POLICY_BLOCK:{entry.error_code or 'ERROR'}",
@@ -584,13 +704,146 @@ class GenieWorkflow:
 
         last_err_sig: str | None = None
         repeated_err_count = 0
+        seen_calls: set[tuple[str, str]] = set()
         tool_calls_made = 0
         final_reply = ""
         stopped_reason = "COMPLETED"
 
         model = self._get_model()
-        while tool_calls_made < self._max_tool_calls:
-            decision = model.plan_next_step(
+        skip_llm_loop = False
+        # Deterministic SQL prefetch cuts 1-2 LLM round-trips on search/order/edit turns.
+        if not isinstance(model, ScriptedModelAdapter):
+            cart_rest = (cart_snapshot or {}).get("restaurant")
+            cart_rest_id = (
+                str(cart_rest["id"])
+                if isinstance(cart_rest, dict) and cart_rest.get("id")
+                else None
+            )
+            prefetch_call: tuple[str, dict[str, Any]] | None = None
+            if (
+                "time_of_day_weather" in (merged.soft_preferences or [])
+                and not merged.query
+                and not merged.cuisine
+                and "suggest_time_of_day" in allowed_names
+            ):
+                prefetch_call = ("suggest_time_of_day", {"limit": 5})
+            elif (
+                merged.restaurant_reference
+                and _RESTAURANT_ID_RE.match(merged.restaurant_reference.strip())
+                and "get_menu" in allowed_names
+            ):
+                prefetch_call = (
+                    "get_menu",
+                    {
+                        "restaurant_id": merged.restaurant_reference.strip().upper(),
+                        "eligible_only": True,
+                    },
+                )
+            elif (
+                cart_rest_id
+                and merged.action in ("edit_cart", "order")
+                and (merged.query or merged.dish_reference)
+                and "get_menu" in allowed_names
+            ):
+                prefetch_call = (
+                    "get_menu",
+                    {"restaurant_id": cart_rest_id, "eligible_only": True},
+                )
+            elif (
+                merged.action in ("search", "order")
+                and (
+                    merged.query
+                    or merged.cuisine
+                    or merged.max_total_inr is not None
+                    or merged.max_eta_minutes is not None
+                    or merged.spice_min is not None
+                )
+                and "search_restaurants" in allowed_names
+            ):
+                pf_args: dict[str, Any] = {"limit": 6}
+                if merged.query:
+                    pf_args["query"] = merged.query
+                if merged.cuisine:
+                    pf_args["cuisine"] = merged.cuisine
+                if merged.max_total_inr is not None:
+                    pf_args["max_price_inr"] = merged.max_total_inr
+                if merged.max_eta_minutes is not None:
+                    pf_args["max_eta_minutes"] = merged.max_eta_minutes
+                if merged.spice_min is not None:
+                    pf_args["spice_min"] = merged.spice_min
+                prefetch_call = ("search_restaurants", pf_args)
+
+            if prefetch_call is not None:
+                pf_name, pf_args_final = prefetch_call
+                pf_sig = (pf_name, json.dumps(pf_args_final, sort_keys=True, default=str))
+                seen_calls.add(pf_sig)
+                pf_err, pf_payload, pf_entry = await self._call_tool_live(
+                    principal, pf_name, pf_args_final
+                )
+                trace.append(pf_entry.model_dump())
+                observations.append({"tool": pf_name, "is_error": pf_err, "result": pf_payload})
+                if not pf_err and pf_name == "suggest_time_of_day":
+                    final_reply = _format_time_of_day_reply(pf_payload)
+                    skip_llm_loop = True
+                elif not pf_err and pf_name == "search_restaurants":
+                    if int(pf_payload.get("total_count", 0)) == 0:
+                        cs = pf_payload.get("conflict_summary")
+                        if isinstance(cs, dict):
+                            zero_match_summary = cs
+                            if not _cart_items(cart_snapshot):
+                                skip_llm_loop = True
+                    else:
+                        zero_match_summary = None
+                        # Deterministic fast-path for unambiguous fresh orders:
+                        # SQL search already enforced diet, allergens, budget, ETA, and spice.
+                        if (
+                            phase == "CART_EDIT"
+                            and merged.action == "order"
+                            and not _cart_items(cart_snapshot)
+                            and "add_to_cart" in allowed_names
+                        ):
+                            top_dish_id: str | None = None
+                            for rest_row in pf_payload.get("results") or []:
+                                if not isinstance(rest_row, dict):
+                                    continue
+                                for d in rest_row.get("top_dishes") or []:
+                                    if isinstance(d, dict) and d.get("eligible", True):
+                                        cand = d.get("id") or d.get("dish_id")
+                                        if cand:
+                                            top_dish_id = str(cand)
+                                            break
+                                if top_dish_id:
+                                    break
+                            if top_dish_id:
+                                add_args: dict[str, Any] = {
+                                    "dish_id": top_dish_id,
+                                    "quantity": merged.quantity or 1,
+                                }
+                                if merged.max_total_inr is not None:
+                                    add_args["explicit_max_total_inr"] = merged.max_total_inr
+                                if merged.max_eta_minutes is not None:
+                                    add_args["explicit_max_eta_minutes"] = merged.max_eta_minutes
+                                if merged.budget_override_requested:
+                                    add_args["budget_override_authorized"] = True
+                                add_err, add_payload, add_entry = await self._call_tool_live(
+                                    principal, "add_to_cart", add_args
+                                )
+                                trace.append(add_entry.model_dump())
+                                observations.append(
+                                    {
+                                        "tool": "add_to_cart",
+                                        "is_error": add_err,
+                                        "result": add_payload,
+                                    }
+                                )
+                                if not add_err:
+                                    cart_snapshot = add_payload
+                                    cart_mutated = True
+                                    skip_llm_loop = True
+
+        while not skip_llm_loop and tool_calls_made < self._max_tool_calls:
+            decision = await asyncio.to_thread(
+                model.plan_next_step,
                 user_message=state["user_message"],
                 intent=merged,
                 profile=profile,
@@ -606,6 +859,11 @@ class GenieWorkflow:
 
             name = decision.tool_call.tool_name
             args = decision.tool_call.arguments
+            call_sig = (name, json.dumps(args, sort_keys=True, default=str))
+            if call_sig in seen_calls:
+                stopped_reason = "DUPLICATE_TOOL_CALL_GUARD"
+                break
+            seen_calls.add(call_sig)
             tool_calls_made += 1
 
             if name in _CONSENT_GATED_TOOLS:
@@ -638,7 +896,7 @@ class GenieWorkflow:
                 stopped_reason = "PHASE_ALLOWLIST_BLOCK"
                 break
 
-            is_err, payload, entry = await self._bridge.call_tool(principal, name, args)
+            is_err, payload, entry = await self._call_tool_live(principal, name, args)
             trace.append(entry.model_dump())
             observations.append({"tool": name, "is_error": is_err, "result": payload})
 
@@ -671,8 +929,33 @@ class GenieWorkflow:
                     stopped_reason = "REPEATED_ERROR_GUARD"
                     break
         else:
-            final_reply = "Reached the step limit for this turn. Here is what I checked so far."
             stopped_reason = "MAX_TOOL_CALLS_REACHED"
+
+        # Produce a helpful grounded reply when stopped by step-limit or duplicate-call guards.
+        if not final_reply and stopped_reason in (
+            "MAX_TOOL_CALLS_REACHED",
+            "DUPLICATE_TOOL_CALL_GUARD",
+        ):
+            if not isinstance(model, ScriptedModelAdapter):
+                try:
+                    synth = await asyncio.to_thread(
+                        model.plan_next_step,
+                        user_message=state["user_message"],
+                        intent=merged,
+                        profile=profile,
+                        allowed_tools=[],
+                        observations=observations,
+                        phase=phase,
+                    )
+                    usage = usage.add(synth.usage)
+                    if synth.reply:
+                        final_reply = synth.reply
+                except Exception:
+                    pass
+            if not final_reply:
+                final_reply = (
+                    "Reached the step limit for this turn. Here is what I checked so far."
+                )
 
         items = _cart_items(cart_snapshot)
         if cart_mutated and items:
@@ -719,15 +1002,34 @@ class GenieWorkflow:
             }
 
         reply = final_reply or "What would you like to do next?"
-        # Keep existing confirmation phase active if the turn did not mutate the cart.
+        # Keep existing confirmation phase active only on non-mutating CART_EDIT turns
+        # that do not ask a follow-up question; pivoting to DISCOVERY or asking a
+        # follow-up question disarms any pending confirmation.
+        asks_followup = reply.rstrip().endswith("?")
         out_phase: GeniePhase = phase
-        if state.get("pending_confirmation_id") is not None and not cart_mutated and items:
+        conf_updates: dict[str, Any] = {}
+        if (
+            phase == "CART_EDIT"
+            and state.get("pending_confirmation_id") is not None
+            and not cart_mutated
+            and items
+            and not asks_followup
+        ):
             out_phase = (
                 "AWAITING_HIGH_VALUE_APPROVAL"
                 if state.get("pending_requires_high_value_approval")
                 else "AWAITING_CONFIRMATION"
             )
+        elif phase == "DISCOVERY" or (phase == "CART_EDIT" and asks_followup):
+            out_phase = "DISCOVERY"
+            conf_updates = {
+                "pending_confirmation_id": None,
+                "pending_confirmation_total_inr": None,
+                "pending_requires_high_value_approval": False,
+                "pending_cart_version": None,
+            }
         return {
+            **conf_updates,
             "phase": out_phase,
             "pending_question": None,
             "turn_reply": reply,
@@ -996,29 +1298,50 @@ class GenieWorkflow:
         }
 
     async def _decline_node(self, state: GenieGraphState) -> dict[str, Any]:
-        prev_phase: GeniePhase = state.get("phase", "DISCOVERY")
         reply = (
             "Okay, I haven't placed the order. Your cart is saved whenever you'd like to "
             "confirm or make changes."
         )
         return {
-            "phase": prev_phase,
+            "phase": "DISCOVERY",
             "pending_question": None,
+            "pending_confirmation_id": None,
+            "pending_confirmation_total_inr": None,
+            "pending_requires_high_value_approval": False,
+            "pending_cart_version": None,
             "turn_reply": reply,
             "turn_stopped_reason": "USER_DECLINED",
             "messages": self._append_assistant_msg(state, reply),
         }
 
     async def _clarify_node(self, state: GenieGraphState) -> dict[str, Any]:
+        cleared_conf: dict[str, Any] = {
+            "pending_confirmation_id": None,
+            "pending_confirmation_total_inr": None,
+            "pending_requires_high_value_approval": False,
+            "pending_cart_version": None,
+        }
         if state.get("turn_reply"):
-            return {"phase": "CLARIFY"}
+            return {**cleared_conf, "phase": "CLARIFY"}
 
         merged = MergedIntent.model_validate(state["merged_intent"] or {})
         items = _cart_items(state.get("turn_cart_snapshot"))
         zero_summary = state.get("turn_zero_match_summary")
 
+        updates: dict[str, Any] = {}
         if zero_summary is not None:
             reply = _format_conflict_summary(zero_summary)
+            # Clear stale discovery filters so the next turn starts cleanly while preserving
+            # hard dietary/allergen constraints.
+            cleared_intent = merged.model_copy(
+                update={
+                    "query": None,
+                    "cuisine": None,
+                    "dish_reference": None,
+                    "restaurant_reference": None,
+                }
+            )
+            updates["merged_intent"] = cleared_intent.model_dump()
         elif merged.action == "edit_cart" and len(items) == 0:
             reply = "Your cart is empty right now. Which dish or restaurant would you like to add?"
         elif merged.action == "edit_cart" and len(items) > 1:
@@ -1032,12 +1355,22 @@ class GenieWorkflow:
         elif merged.action in ("track", "cancel") and not state.get("last_order_id"):
             reply = "Which order ID would you like me to check or cancel?"
         else:
-            reply = (
-                "Could you tell me what dish or cuisine you're in the mood for, "
-                "along with any budget or ETA limit?"
-            )
+            profile_budget = (state.get("profile_snapshot") or {}).get("default_budget_inr")
+            if profile_budget is not None:
+                reply = (
+                    "What dish or cuisine are you in the mood for? "
+                    f"(I'll keep it within your {_fmt_inr(float(profile_budget))} budget — "
+                    "or just say 'anything' for mealtime & weather picks.)"
+                )
+            else:
+                reply = (
+                    "What dish or cuisine are you in the mood for, "
+                    "and do you have a budget or ETA in mind?"
+                )
 
         return {
+            **updates,
+            **cleared_conf,
             "phase": "CLARIFY",
             "pending_question": reply,
             "turn_reply": reply,
@@ -1052,9 +1385,11 @@ class GenieWorkflow:
         thread_id: str,
         user_message: str,
         turn_id: str | None = None,
+        event_queue: asyncio.Queue[tuple[str, dict[str, Any]]] | None = None,
     ) -> GenieTurnResult:
         resolved_turn_id = turn_id or f"turn_{uuid.uuid4().hex[:12]}"
         token = _active_principal.set(principal)
+        q_token = _active_sse_queue.set(event_queue)
         model_id = self._get_model().model_id
         with traced_span(
             "genie.turn",
@@ -1086,6 +1421,7 @@ class GenieWorkflow:
                     config={"configurable": {"thread_id": thread_id}},
                 )
             finally:
+                _active_sse_queue.reset(q_token)
                 _active_principal.reset(token)
 
             intent = MergedIntent.model_validate(final_state.get("merged_intent") or {})

@@ -74,7 +74,7 @@ def test_loader_splits_zero_leakage_and_independent_suites() -> None:
     assert len(test) == 15
     assert len(all_40) == 40
     assert len(syn) == 10
-    assert len(adv) == 8
+    assert len(adv) == 18
 
     dev_ids = {s.intent_id for s in dev}
     val_ids = {s.intent_id for s in val}

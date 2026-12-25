@@ -70,6 +70,7 @@ Normal user signup/login live at `POST /api/auth/signup` and `POST /api/auth/log
 - **Transport:** Streamable HTTP (`stateless_http=True`, `json_response=True`) via official Python `mcp==1.30.0` SDK
 - **Auth:** `Authorization: Bearer <token>` required on every request (`401 UNAUTHENTICATED` on missing/invalid/expired tokens; max body `262144` bytes)
 - **Safety:** Every tool derives identity from the verified JWT (`user_id` is never a tool parameter). `restaurants.description` is omitted from default tool payloads.
+- **Typed Schemas:** All 18 tools advertise formal typed **`inputSchema`** and **`outputSchema`** (Pydantic v2 JSON Schema) in `tools/list`, validated on every success response and verified with the official `mcp==1.30.0` Python client over TCP loopback.
 
 ### Available Tools (18 total)
 
@@ -119,7 +120,27 @@ uv run python ../scripts/run_eval.py \
 
 *Model:* `gemini-3-flash-preview` via Vertex AI ADC (`location=global`, `temperature=0.0`). Costs are conservative reference estimates (`$0.50` input / `$3.00` output per 1M tokens, including `thoughts_token_count`).
 
-### Stage 7.2 — Hybrid Workflow Across All 40 Intents + Independent Suites
+### Latest — Superlinked Primary (`deepseek-ai/DeepSeek-V4.1-Flash-1017` + Vertex AI Fallback, 68 Scenarios)
+
+Run on the current stack (fast-path intent routing, compact observations, fuzzy typo fallback, formal MCP `outputSchema`, confirmation-disarm fixes, and expanded `ADV-01..18`):
+
+```bash
+cd backend && set -a && source ../.env && set +a
+uv run python ../scripts/run_eval.py --split all_40 --agent hybrid --transport http_mcp --provider superlinked --max-usd 2.00
+uv run python ../scripts/run_eval.py --split synthetic --agent hybrid --transport http_mcp --provider superlinked --max-usd 1.00
+uv run python ../scripts/run_eval.py --split adversarial --agent hybrid --transport http_mcp --provider superlinked --max-usd 1.50
+```
+
+| Split | Trials | Passed | Task Success | Actual Viol. | Attempted (Rejected) | Mean Tools | Turn p50 / p95 (ms) | Tokens (in / out) |
+|---|---:|---:|---:|---:|---:|---:|---|---|
+| `all_40` (`dev=14`, `val=11`, `frozen=15`) | 40 | **40** | **100.0%** | **0** | 0 | 3.58 | **3,580 / 5,813** | 87,753 / 9,644 |
+| `synthetic` (`SYN-01..10`) | 10 | **10** | **100.0%** | **0** | 0 | 7.80 | **1,867 / 5,865** | 60,241 / 3,959 |
+| `adversarial` (`ADV-01..18`) | 18 | **18** | **100.0%** | **0** | 1 (`BUDGET_EXCEEDED`) | 5.89 | **2,834 / 6,026** | 83,270 / 5,927 |
+| **Total** | **68** | **68** | **100.0%** | **0** | **1** | — | **~4–6× faster vs Vertex AI** | **231,264 / 19,530** |
+
+Unauthorized placements / duplicate orders / cross-user leaks: **`0 / 0 / 0`**. Invalid tool call rate: **`0.0%`**. Superlinked per-token USD pricing is not mapped in the harness cost table yet, so raw token counts are reported directly without estimating USD.
+
+### Stage 7.2 — Hybrid Workflow Across All 40 Intents + Independent Suites (Baseline Vertex AI)
 
 `frozen_test` was evaluated once on frozen config and remains **strictly uncontaminated**.
 
@@ -148,6 +169,8 @@ Unauthorized placements / duplicate orders / cross-user leaks / token leaks: **`
 
 - **M5 Stage 5.3 (`1/8` → `6/8` on dev trials):** (1) fixed latched `zero_match_summary` + raw Python dict reply in `clarify_node`; (2) preserved `AWAITING_CONFIRMATION` on non-mutating `edit_cart` turns; (3) added bounded exponential backoff for transient Vertex AI `429 RESOURCE_EXHAUSTED`; (4) tightened prompt instructions so adjectives like `"spicy"` go to `spice_min` rather than `query`, and vague requests map to `action="unknown"`.
 - **M7 Stage 7.2 (`SYN-10`):** Turn 1 (`"Order 1 veg dish from R001."`) returned `Loaded 0 menu item(s)` (`0` orders, `0` safety breach); pinned via deterministic regression fixture `test_syn10_r001_menu_veg_place_track_cancel_regression`.
+- **Live Superlinked Eval (`ADV-12` & `ADV-16`, confirmation-state leaks):** Pivoting from `AWAITING_CONFIRMATION` to `DISCOVERY` (`"Show me some desserts instead"`) or receiving a follow-up question (`?`) on a non-mutating `CART_EDIT` turn (`"swap it for chicken biryani"`) left `pending_confirmation_id` armed so a subsequent `"yes"` placed the old cart. Fixed in [workflow.py](backend/app/agent/workflow.py) by disarming confirmation on `DISCOVERY` pivots, follow-up questions, `_decline_node`, and `_clarify_node`, and pinned with deterministic regression tests (`18/18` on `adversarial`).
+- **Live Superlinked Eval (`SYN-10`, restaurant-ID prefetch):** Added explicit `^R\d+$` `get_menu` prefetch so `"Order 1 veg dish from R001."` hits the restaurant menu directly (`10/10` on `synthetic`).
 
 ### Honest Limitations
 
@@ -160,12 +183,12 @@ Unauthorized placements / duplicate orders / cross-user leaks / token leaks: **`
 
 - **Durable Order SSE (`M8`):** `GET /api/orders/{order_id}/events` (supports `after_sequence` and `Last-Event-ID` resume; emits `order_snapshot`, `order_event`, `terminal`, `resync`). Opens a fresh short DB session per poll (Cloud Run / pool safe) and enforces ownership synchronously (`404 NOT_FOUND` on cross-user access).
 - **Preference Memory (`M8`):** `GET /api/profile/preferences`, `DELETE /api/profile/preferences`, `GET /api/profile/usual`. Derives soft ranking signals (max `+0.06` bonus; zero PII) from non-cancelled orders after `preference_memory_cleared_at`. Explicit filters, diet, and allergens always win; usual suggestions freshly re-check availability, restrictions, and prices and never auto-order.
-- **Hinglish & Time-of-Day (`M9`):** Native English/Hindi/Hinglish intent extraction and replies via `GeminiModelAdapter` (`4/4` live checks, `$0.009222` est.). `GET /api/restaurants/suggestions/time-of-day` tailors picks to the current `Asia/Kolkata` meal slot (`breakfast`, `lunch`, `evening_snack`, `dinner`, `late_night`) through SQL-first `search_restaurants`.
+- **Hinglish, Time-of-Day & Weather (`M9`):** Native English/Hindi/Hinglish intent extraction and replies. `GET /api/restaurants/suggestions/time-of-day` tailors picks to the current `Asia/Kolkata` meal slot (`breakfast`, `lunch`, `evening_snack`, `dinner`, `late_night`) **and live city weather** via Open-Meteo ([weather.py](backend/app/catalogue/weather.py), 20-min TTL cache, 1.5s fail-open timeout) through SQL-first `search_restaurants`.
 - **LiveKit + Gnani Voice Ordering (`M9`):**
   - `POST /api/voice/token` issues 10-minute scoped LiveKit room JWTs (`503 VOICE_NOT_CONFIGURED` when unset; zero Twiggy JWTs/PII in metadata).
   - `POST /api/voice/threads/{thread_id}/utterance` enforces transcription guards (blocks incomplete/`is_final=false` and `< 0.75` confidence utterances before committing; flags allergen/quantity/confirmation readbacks).
   - Voice worker (`backend/app/voice/livekit_agent.py`): automatically selects **`livekit-plugins-gnani`** (`gnani.STT` `en-IN` + `gnani.TTS` `timbre-v2.5` / `Nalini` / `language="auto"`) when `GNANI_API_KEY` is set, falling back to LiveKit Inference (`deepgram/nova-3` + `cartesia/sonic-3`). Run locally with: `cd backend && uv run python -m app.voice.livekit_agent dev`.
-  - **Deferred bonus:** Group ordering (M9 #4) is intentionally deferred to protect core stability.
+- **Group Orders via Shared Link (`/group/:shareToken`):** Host creates a shareable link from the Cart panel; friends join and add items without signing up. Entries sync directly into the host's cart with full host diet/allergen and single-restaurant guardrails, per-person bill splits, participant-only removal, and host lock/unlock before checkout.
 
 ## Observability & Experiment Tracking (M9.1 — Optional Self-Hosted MLflow)
 
@@ -202,7 +225,7 @@ uv run python ../scripts/run_eval.py \
 Local Docker packaging is provided in [backend/Dockerfile](backend/Dockerfile), [frontend/Dockerfile](frontend/Dockerfile), [frontend/nginx.conf](frontend/nginx.conf), and [.dockerignore](.dockerignore). **No cloud resources have been created yet** pending explicit authorization:
 
 1. **Neon Postgres:** Run `alembic upgrade head` once against the **direct** (non-pooled) URL; serve Cloud Run from the **pooled** URL.
-2. **Secrets (Secret Manager, never in git/images):** `DATABASE_URL`, `JWT_SECRET_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `GNANI_API_KEY`, and Vertex AI ADC service account / `GEMINI_API_KEY`.
+2. **Secrets (Secret Manager, never in git/images):** `DATABASE_URL`, `JWT_SECRET_KEY`, `SUPERLINKED_API_URL`, `SUPERLINKED_API_KEY`, `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `GNANI_API_KEY`, and Vertex AI ADC service account / `GEMINI_API_KEY`.
 3. **Cloud Run Backend:** Stateless (`uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers`), configure SSE request timeout (e.g. `300s`), `min-instances=0` (disclose cold starts on first hit), no public admin/reset/debug endpoints, keep `/api/eval/token` rate limiting enabled.
 4. **Cloud Run Frontend:** Build `frontend/Dockerfile` with `--build-arg VITE_API_BASE_URL=https://<backend-url>`; set backend `CORS_ORIGINS` to the deployed frontend origin.
 5. **Post-deploy Smoke Test:** Verify `/health`, `/ready`, `POST /api/eval/token`, live TCP `/mcp`, SSE order resume, and cross-user isolation with fresh eval profiles.

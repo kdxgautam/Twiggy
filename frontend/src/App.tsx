@@ -7,12 +7,14 @@ import { AuthPanel } from "./components/AuthPanel";
 import { CartPanel } from "./components/CartPanel";
 import { CatalogueBrowser } from "./components/CatalogueBrowser";
 import { ChatWorkspace, type StreamingToolStatus } from "./components/ChatWorkspace";
+import { GroupOrderPage } from "./components/GroupOrderPage";
 import { OrdersPanel } from "./components/OrdersPanel";
 import { ProfileModal } from "./components/ProfileModal";
 import { Sidebar, type AppView } from "./components/Sidebar";
 import { useOrderLiveStream } from "./hooks/useOrderLiveStream";
 import type {
   CartSnapshot,
+  GroupOrderHostSession,
   HighValueApprovalResponse,
   PreviewOrderResponse,
   Profile,
@@ -41,6 +43,14 @@ export function App() {
   const [usualLoading, setUsualLoading] = useState(false);
   const [timeOfDay, setTimeOfDay] = useState<TimeOfDayResponse | null>(null);
   const [timeOfDayLoading, setTimeOfDayLoading] = useState(false);
+  const [groupSession, setGroupSession] = useState<GroupOrderHostSession | null>(null);
+  const [groupShareToken, setGroupShareToken] = useState<string | null>(null);
+
+  const sharedGroupMatch =
+    typeof window !== "undefined"
+      ? window.location.pathname.match(/^\/group\/([^/]+)\/?$/)
+      : null;
+  const publicShareToken = sharedGroupMatch ? decodeURIComponent(sharedGroupMatch[1]) : null;
 
   const turnAbortRef = useRef<AbortController | null>(null);
   const navDrawerRef = useRef<HTMLDialogElement>(null);
@@ -62,6 +72,18 @@ export function App() {
     setLastTurnTraces({});
     setUsualOrder(null);
     setTimeOfDay(null);
+    setGroupSession(null);
+    setGroupShareToken(null);
+    try {
+      for (let i = window.sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = window.sessionStorage.key(i);
+        if (key?.startsWith("twiggy_group_share_")) {
+          window.sessionStorage.removeItem(key);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
     queryClient.clear();
   }
 
@@ -81,8 +103,43 @@ export function App() {
   const cartQuery = useQuery({
     queryKey: ["cart"],
     queryFn: () => api.getCart(),
-    enabled: Boolean(token),
+    enabled: Boolean(token) && !publicShareToken,
   });
+
+  useEffect(() => {
+    if (!token || publicShareToken) return;
+    let cancelled = false;
+    const syncGroup = async () => {
+      try {
+        const res = await api.getActiveGroupOrder();
+        if (cancelled) return;
+        setGroupSession(res.session);
+        if (res.session) {
+          try {
+            const saved = window.sessionStorage.getItem(
+              `twiggy_group_share_${res.session.session_id}`,
+            );
+            if (saved) setGroupShareToken(saved);
+          } catch {
+            // ignore storage errors
+          }
+          void queryClient.invalidateQueries({ queryKey: ["cart"] });
+        }
+      } catch {
+        // non-fatal background sync
+      }
+    };
+    void syncGroup();
+    const timer = window.setInterval(() => {
+      if (groupSession?.status === "OPEN") {
+        void syncGroup();
+      }
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [token, publicShareToken, groupSession?.status, queryClient]);
 
   const threadsQuery = useQuery({
     queryKey: ["threads"],
@@ -344,10 +401,59 @@ export function App() {
     }
   }
 
+  async function handleStartGroupOrder() {
+    setCartError(null);
+    setCartBusy("group");
+    try {
+      const created = await api.createGroupOrder({
+        restaurant_id: cartQuery.data?.restaurant?.id,
+      });
+      setGroupSession(created);
+      if (created.share_token) {
+        setGroupShareToken(created.share_token);
+        try {
+          window.sessionStorage.setItem(
+            `twiggy_group_share_${created.session_id}`,
+            created.share_token,
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+    } catch (err) {
+      setCartError(
+        err instanceof AppApiError ? `${err.code}: ${err.message}` : "Could not start group order.",
+      );
+    } finally {
+      setCartBusy(null);
+    }
+  }
+
+  async function handleToggleGroupLock(locked: boolean) {
+    if (!groupSession) return;
+    setCartError(null);
+    setCartBusy("group-lock");
+    try {
+      const updated = await api.setGroupOrderLock(groupSession.session_id, locked);
+      setGroupSession(updated);
+      await queryClient.invalidateQueries({ queryKey: ["cart"] });
+    } catch (err) {
+      setCartError(
+        err instanceof AppApiError ? `${err.code}: ${err.message}` : "Could not update lock state.",
+      );
+    } finally {
+      setCartBusy(null);
+    }
+  }
+
   async function handlePreviewOrder() {
     setCartError(null);
     setCartBusy("preview");
     try {
+      if (groupSession && groupSession.status === "OPEN") {
+        const locked = await api.setGroupOrderLock(groupSession.session_id, true);
+        setGroupSession(locked);
+      }
       const res = await api.previewOrder({
         expected_cart_version: cartQuery.data?.cart_version,
       });
@@ -496,6 +602,10 @@ export function App() {
     void queryClient.invalidateQueries({ queryKey: ["restaurants"] });
   }
 
+  if (publicShareToken) {
+    return <GroupOrderPage shareToken={publicShareToken} />;
+  }
+
   if (!token) {
     return <AuthPanel onAuthenticated={handleAuthenticated} />;
   }
@@ -522,6 +632,11 @@ export function App() {
     onLogout: handleLogout,
   };
 
+  const groupShareUrl =
+    groupShareToken && typeof window !== "undefined"
+      ? `${window.location.origin}/group/${encodeURIComponent(groupShareToken)}`
+      : null;
+
   const cartPanelProps = {
     cart: cartQuery.data,
     loading: cartQuery.isLoading,
@@ -529,6 +644,10 @@ export function App() {
     hvApproval,
     busyAction: cartBusy,
     error: cartError,
+    groupSession,
+    groupShareUrl,
+    onStartGroupOrder: handleStartGroupOrder,
+    onToggleGroupLock: handleToggleGroupLock,
     onUpdateQty: handleUpdateQty,
     onRemoveItem: handleRemoveItem,
     onClearCart: handleClearCart,

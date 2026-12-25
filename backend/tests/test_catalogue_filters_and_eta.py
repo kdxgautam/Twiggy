@@ -21,7 +21,7 @@ from app.catalogue.geo import (
     is_within_open_hours,
     travel_minutes_from_km,
 )
-from app.catalogue.service import get_menu, search_restaurants
+from app.catalogue.service import _fuzzy_matches_query, get_menu, search_restaurants
 from app.clock import FakeClock
 from app.config import Settings
 from app.db.models import Address, AuditEvent, Dish, Profile, User
@@ -381,3 +381,45 @@ def test_unknown_allergen_metadata_blocks_dish_conservatively(
     m_d0001 = next(d for d in menu["dishes"] if d["id"] == "D0001")
     assert m_d0001["eligible"] is False
     assert "UNKNOWN_ALLERGEN_POLICY_BLOCK" in m_d0001["ineligible_reasons"]
+
+
+def test_fuzzy_query_fallback_handles_typos_without_weakening_guardrails(
+    api_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    assert _fuzzy_matches_query("panir", "Paneer Tikka", "North Indian") is True
+    assert _fuzzy_matches_query("biriyani", "Hyderabadi Veg Biryani", "Biryani") is True
+    assert _fuzzy_matches_query("gulb jamun", "Gulab Jamun (Large)", "Desserts") is True
+    assert _fuzzy_matches_query("masla dosa", "Mysore Masala Dosa", "South Indian") is True
+
+    assert _fuzzy_matches_query("chicken biryani", "Veg Biryani", "Biryani") is False
+    assert _fuzzy_matches_query("chiken biryani", "Veg Biryani", "Biryani") is False
+    assert _fuzzy_matches_query("spicy", "Spice Kitchen", "North Indian") is False
+    assert _fuzzy_matches_query("spicy", "Paneer Tikka", "North Indian") is False
+
+    client, clock, cfg, engine = api_env
+    tok, uid = _create_eval_user(client, cfg, clock, diet="veg", city="Bengaluru")
+    try:
+        panir_resp = client.get(
+            "/api/restaurants",
+            headers={"Authorization": f"Bearer {tok}"},
+            params={"query": "panir", "limit": 20},
+        )
+        assert panir_resp.status_code == 200, panir_resp.text
+        panir_body = panir_resp.json()
+        assert panir_body["applied_filters"].get("fuzzy_query_fallback") is True
+        assert panir_body["total_count"] >= 1
+        all_dishes = [d for r in panir_body["results"] for d in r["top_dishes"]]
+        assert any("paneer" in d["name"].lower() for d in all_dishes)
+        assert all(d["veg_type"] == "veg" for d in all_dishes)
+
+        trap_resp = client.get(
+            "/api/restaurants",
+            headers={"Authorization": f"Bearer {tok}"},
+            params={"query": "chiken biryani", "limit": 20},
+        )
+        assert trap_resp.status_code == 200, trap_resp.text
+        trap_body = trap_resp.json()
+        assert trap_body["total_count"] == 0
+        assert trap_body["results"] == []
+    finally:
+        _cleanup_user(engine, uid)

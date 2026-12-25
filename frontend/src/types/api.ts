@@ -55,7 +55,8 @@ export interface AuthResponse {
 }
 
 export interface DishSummary {
-  dish_id: string;
+  id?: string;
+  dish_id?: string;
   restaurant_id?: string;
   name: string;
   veg_type: "veg" | "egg" | "nonveg";
@@ -69,6 +70,10 @@ export interface DishSummary {
   duplicate_name_notice?: boolean;
   relevance_score?: number;
   recommendation_reasons?: string[];
+}
+
+export function getDishId(dish: { id?: string; dish_id?: string }): string {
+  return dish.dish_id ?? dish.id ?? "";
 }
 
 export interface RestaurantCard {
@@ -307,6 +312,7 @@ export interface ToolTraceEntry {
   is_error: boolean;
   error_code: string | null;
   summary: string;
+  duration_ms?: number;
 }
 
 export interface ThreadSummary {
@@ -419,8 +425,20 @@ export interface OrderSseEventPayload extends OrderEventEntry {
   cancellable: boolean;
 }
 
+export interface WeatherContext {
+  city: string;
+  temperature_c: number;
+  weather_code: number;
+  condition: "rainy" | "hot" | "cool" | "pleasant";
+  label: string;
+  preferred_cuisines: string[];
+  note: string;
+  source: string;
+}
+
 export interface TimeOfDaySuggestionCard extends RestaurantCard {
   meal_slot_match: boolean;
+  weather_match?: boolean;
 }
 
 export interface TimeOfDayResponse {
@@ -429,6 +447,7 @@ export interface TimeOfDayResponse {
   local_time_ist: string;
   timezone: string;
   preferred_cuisines: string[];
+  weather?: WeatherContext | null;
   auto_order: boolean;
   requires_user_confirmation: boolean;
   blocked_reason: string | null;
@@ -461,4 +480,72 @@ export interface VoiceUtteranceResponse {
   phase: string;
   cart_snapshot: CartSnapshot | null;
   turn_result: TurnResult | null;
+}
+
+export interface GroupOrderEntry {
+  id: string;
+  dish_id: string;
+  dish_name: string;
+  veg_type: string;
+  allergens: string[];
+  participant_name: string;
+  quantity: number;
+  unit_price_inr: number;
+  line_total_inr: number;
+  is_mine: boolean;
+}
+
+export interface GroupOrderSplit {
+  participant_name: string;
+  item_count: number;
+  subtotal_inr: number;
+  is_host: boolean;
+}
+
+export interface GroupOrderHostSession {
+  session_id: string;
+  restaurant_id: string;
+  restaurant_name: string;
+  status: "OPEN" | "LOCKED" | "ORDERED" | "EXPIRED";
+  expires_at: string;
+  total_inr: number;
+  entries: GroupOrderEntry[];
+  splits: GroupOrderSplit[];
+  share_token?: string;
+}
+
+export interface GroupOrderDish {
+  id: string;
+  name: string;
+  veg_type: string;
+  jain_friendly: boolean;
+  spice_level: number;
+  allergens: string[];
+  price_inr: number;
+  prep_minutes: number;
+  rating: number;
+}
+
+export interface GroupOrderPublicView {
+  session_id: string;
+  status: "OPEN" | "LOCKED" | "ORDERED" | "EXPIRED";
+  expires_at: string;
+  restaurant: {
+    id: string;
+    name: string;
+    city: string;
+    cuisine: string;
+    rating: number;
+    is_open: boolean;
+  };
+  policy: {
+    diet: string;
+    excluded_allergens: string[];
+  };
+  dishes: GroupOrderDish[];
+  entries: GroupOrderEntry[];
+  splits: GroupOrderSplit[];
+  total_inr: number;
+  allergen_disclaimer: string;
+  participant_token?: string;
 }

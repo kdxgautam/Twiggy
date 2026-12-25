@@ -166,6 +166,7 @@ def test_multi_turn_workflow_consent_edit_decline_place_track_cancel(
                 IntentExtraction(action="confirm", is_mixed_confirm_and_edit=True, quantity=2),
                 IntentExtraction(action="decline"),
                 IntentExtraction(action="confirm"),
+                IntentExtraction(action="confirm"),
                 IntentExtraction(action="track"),
                 IntentExtraction(action="cancel"),
             ],
@@ -212,7 +213,7 @@ def test_multi_turn_workflow_consent_edit_decline_place_track_cancel(
         assert b2["preview_snapshot"]["items"][0]["quantity"] == 2
         assert _order_count(engine, uid) == 0
 
-        # Turn 3: Decline ("don't order yet") -> paused, 0 orders
+        # Turn 3: Decline ("don't order yet") -> disarms confirmation, 0 orders
         r3 = client.post(
             f"/api/chat/threads/{thread_id}/turns",
             headers=headers,
@@ -221,10 +222,24 @@ def test_multi_turn_workflow_consent_edit_decline_place_track_cancel(
         assert r3.status_code == 200
         b3 = r3.json()
         assert b3["stopped_reason"] == "USER_DECLINED"
-        assert b3["phase"] == "AWAITING_CONFIRMATION"
+        assert b3["phase"] == "DISCOVERY"
+        assert b3["has_pending_confirmation"] is False
         assert _order_count(engine, uid) == 0
 
-        # Turn 4: Confirm ("yes") -> deterministic place_order creates strictly 1 order
+        # Turn 4: First "yes" after decline refreshes preview only (0 orders)
+        r4_prev = client.post(
+            f"/api/chat/threads/{thread_id}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r4_prev.status_code == 200
+        b4_prev = r4_prev.json()
+        assert b4_prev["phase"] == "AWAITING_CONFIRMATION"
+        assert b4_prev["preview_snapshot"] is not None
+        assert b4_prev["has_pending_confirmation"] is True
+        assert _order_count(engine, uid) == 0
+
+        # Turn 5: Confirm ("yes") -> deterministic place_order creates strictly 1 order
         r4 = client.post(
             f"/api/chat/threads/{thread_id}/turns",
             headers=headers,
@@ -237,7 +252,7 @@ def test_multi_turn_workflow_consent_edit_decline_place_track_cancel(
         assert b4["last_order_id"] is not None
         assert _order_count(engine, uid) == 1
 
-        # Turn 5: Track -> PLACED
+        # Turn 6: Track -> PLACED
         r5 = client.post(
             f"/api/chat/threads/{thread_id}/turns",
             headers=headers,
@@ -246,7 +261,7 @@ def test_multi_turn_workflow_consent_edit_decline_place_track_cancel(
         assert r5.status_code == 200
         assert r5.json()["order_snapshot"]["status"] == "PLACED"
 
-        # Turn 6: Cancel -> CANCELLED
+        # Turn 7: Cancel -> CANCELLED
         r6 = client.post(
             f"/api/chat/threads/{thread_id}/turns",
             headers=headers,

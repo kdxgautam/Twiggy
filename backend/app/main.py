@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -15,7 +16,13 @@ from starlette.datastructures import URLPath
 from starlette.routing import BaseRoute, Match
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from app.agent.llm import GeminiModelAdapter, ModelAdapter, ScriptedModelAdapter
+from app.agent.llm import (
+    FallbackModelAdapter,
+    GeminiModelAdapter,
+    ModelAdapter,
+    OpenAICompatibleModelAdapter,
+    ScriptedModelAdapter,
+)
 from app.agent.mcp_bridge import MCPToolBridge
 from app.agent.workflow import GenieWorkflow
 from app.api.auth import router as auth_router
@@ -23,6 +30,7 @@ from app.api.cart import router as cart_router
 from app.api.catalogue import router as catalogue_router
 from app.api.chat import router as chat_router
 from app.api.checkout import router as checkout_router
+from app.api.group_orders import router as group_orders_router
 from app.api.health import router as health_router
 from app.api.orders import router as orders_router
 from app.api.profile import router as profile_router
@@ -58,21 +66,64 @@ def _psycopg_conninfo(sqlalchemy_url: str) -> str:
     return sqlalchemy_url.replace("postgresql+psycopg://", "postgresql://", 1)
 
 
+def _prefer_ipv4() -> None:
+    orig = socket.getaddrinfo
+
+    def _ipv4_getaddrinfo(
+        host: Any,
+        port: Any,
+        family: int = 0,
+        type: int = 0,
+        proto: int = 0,
+        flags: int = 0,
+    ) -> list[Any]:
+        _ = family
+        return orig(host, port, socket.AF_INET, type, proto, flags)
+
+    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
+
+
 def _default_model_adapter(cfg: Settings) -> ModelAdapter:
+    gemini_adapter: ModelAdapter | None = None
     if cfg.google_genai_use_vertexai and cfg.google_cloud_project:
-        return GeminiModelAdapter(
+        _prefer_ipv4()
+        gemini_adapter = GeminiModelAdapter(
             use_vertexai=True,
             project=cfg.google_cloud_project,
             location=cfg.google_cloud_location,
             model_id=cfg.llm_model,
             temperature=cfg.llm_temperature,
+            thinking_level=cfg.llm_thinking_level,
         )
-    if cfg.gemini_api_key is not None and cfg.gemini_api_key.get_secret_value().strip():
-        return GeminiModelAdapter(
+    elif cfg.gemini_api_key is not None and cfg.gemini_api_key.get_secret_value().strip():
+        gemini_adapter = GeminiModelAdapter(
             api_key=cfg.gemini_api_key.get_secret_value(),
             model_id=cfg.llm_model,
             temperature=cfg.llm_temperature,
+            thinking_level=cfg.llm_thinking_level,
         )
+
+    if (
+        cfg.superlinked_api_url
+        and cfg.superlinked_api_url.strip()
+        and cfg.superlinked_api_key is not None
+        and cfg.superlinked_api_key.get_secret_value().strip()
+    ):
+        _prefer_ipv4()
+        superlinked_adapter = OpenAICompatibleModelAdapter(
+            base_url=cfg.superlinked_api_url,
+            api_key=cfg.superlinked_api_key.get_secret_value(),
+            model_id=cfg.superlinked_model,
+            temperature=cfg.llm_temperature,
+            timeout_seconds=cfg.superlinked_timeout_seconds,
+            provider="superlinked",
+        )
+        if gemini_adapter is not None:
+            return FallbackModelAdapter(primary=superlinked_adapter, fallback=gemini_adapter)
+        return superlinked_adapter
+
+    if gemini_adapter is not None:
+        return gemini_adapter
     return ScriptedModelAdapter()
 
 
@@ -143,6 +194,10 @@ def create_app(
         max_requests=cfg.eval_token_rate_limit_per_minute,
         window_seconds=60,
     )
+    app.state.group_rate_limiter = SlidingWindowRateLimiter(
+        max_requests=60,
+        window_seconds=60,
+    )
 
     register_error_handlers(app)
     cors_list = [o.strip() for o in cfg.cors_origins.split(",") if o.strip()]
@@ -152,13 +207,20 @@ def create_app(
             allow_origins=cors_list,
             allow_credentials=False,
             allow_methods=["*"],
-            allow_headers=["Authorization", "Content-Type", "Accept", "Last-Event-ID"],
+            allow_headers=[
+                "Authorization",
+                "Content-Type",
+                "Accept",
+                "Last-Event-ID",
+                "X-Group-Participant-Token",
+            ],
         )
     app.include_router(health_router)
     app.include_router(auth_router)
     app.include_router(profile_router)
     app.include_router(catalogue_router)
     app.include_router(cart_router)
+    app.include_router(group_orders_router)
     app.include_router(checkout_router)
     app.include_router(orders_router)
     app.include_router(chat_router)

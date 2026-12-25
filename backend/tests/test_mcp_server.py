@@ -239,10 +239,21 @@ def test_mcp_tools_list_schemas_and_annotations(
         tools = {t["name"]: t for t in resp["result"]["tools"]}
         assert set(tools.keys()) == ALL_14
 
-        # Zero tools may accept a user_id parameter.
+        # Zero tools may accept a user_id parameter, and every tool advertises outputSchema.
         for name, tool in tools.items():
             props = tool.get("inputSchema", {}).get("properties", {})
             assert "user_id" not in props, f"Tool {name} must not expose user_id"
+            output_schema = tool.get("outputSchema")
+            assert isinstance(output_schema, dict) and output_schema, (
+                f"Tool {name} must advertise a non-empty outputSchema"
+            )
+            assert output_schema.get("type") == "object", (
+                f"Tool {name} outputSchema must have type 'object'"
+            )
+            out_props = output_schema.get("properties")
+            assert isinstance(out_props, dict) and len(out_props) > 0, (
+                f"Tool {name} outputSchema must declare properties"
+            )
 
         # Verify read-only and destructive annotations.
         for ro in ("search_restaurants", "get_menu", "view_cart", "track_order", "get_profile"):

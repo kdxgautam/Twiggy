@@ -499,3 +499,60 @@ class AgentThread(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )
+
+
+class GroupOrderSession(Base):
+    __tablename__ = "group_order_sessions"
+    __table_args__ = (
+        UniqueConstraint("share_token_hash", name="uq_group_order_sessions_token_hash"),
+        CheckConstraint(
+            "status IN ('OPEN','LOCKED','ORDERED','EXPIRED')",
+            name="group_order_status_valid",
+        ),
+        Index("ix_group_order_sessions_cart_status", "cart_id", "status"),
+        Index("ix_group_order_sessions_host", "host_user_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    host_user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    cart_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("carts.id", ondelete="CASCADE"), nullable=False
+    )
+    restaurant_id: Mapped[str] = mapped_column(
+        Text, ForeignKey("restaurants.id"), nullable=False
+    )
+    share_token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(Text, nullable=False, server_default=text("'OPEN'"))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+
+
+class GroupOrderEntry(Base):
+    __tablename__ = "group_order_entries"
+    __table_args__ = (
+        CheckConstraint("quantity BETWEEN 1 AND 25", name="group_entry_quantity_bounds"),
+        Index("ix_group_order_entries_session_dish", "session_id", "dish_id"),
+        Index(
+            "ix_group_order_entries_session_participant",
+            "session_id",
+            "participant_token_hash",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("group_order_sessions.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    dish_id: Mapped[str] = mapped_column(Text, ForeignKey("dishes.id"), nullable=False)
+    participant_name: Mapped[str] = mapped_column(Text, nullable=False)
+    participant_token_hash: Mapped[str] = mapped_column(Text, nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )

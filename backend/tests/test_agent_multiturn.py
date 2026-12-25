@@ -603,3 +603,286 @@ def test_syn10_r001_menu_veg_place_track_cancel_regression(
         assert r4.json()["order_snapshot"]["status"] == "CANCELLED"
     finally:
         _cleanup(engine, uid)
+
+
+def test_yes_in_discovery_with_existing_cart_answers_question_not_preview(
+    mt_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    """Bare 'yes' to a DISCOVERY question continues discovery instead of previewing old cart."""
+    client, clock, cfg, engine = mt_env
+    dish = _r001_veg_dishes(engine)[0]
+    uid, headers = _eval_user(client, cfg, clock, diet="veg", city="Bengaluru", budget=500)
+    try:
+        # Pre-populate cart with an item so old logic would hijack "yes" into preview.
+        add_r = client.post(
+            "/api/cart/items",
+            headers=headers,
+            json={"dish_id": dish.id, "quantity": 1},
+        )
+        assert add_r.status_code == 200
+
+        tid = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="search", query="cold items"),
+                IntentExtraction(action="confirm"),
+            ],
+            steps=[
+                AgentStepDecision(
+                    reply="Would you like me to search specifically for desserts?"
+                ),
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="search_restaurants",
+                        arguments={"cuisine": "Desserts", "limit": 3},
+                    )
+                ),
+                AgentStepDecision(reply="Here are some dessert options for you."),
+            ],
+        )
+
+        r1 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "show me cold items"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["phase"] == "DISCOVERY"
+
+        r2 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r2.status_code == 200
+        b2 = r2.json()
+        assert b2["phase"] == "DISCOVERY"
+        assert b2["preview_snapshot"] is None
+        assert b2["order_snapshot"] is None
+        tool_names = [t["tool_name"] for t in b2["tool_trace"]]
+        assert "preview_order" not in tool_names
+        assert "place_order" not in tool_names
+        assert "search_restaurants" in tool_names
+        assert _order_count(engine, uid) == 0
+
+        # Contrast: stale confirmation invalidation + bare "yes" still routes to preview.
+        tid2 = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="order", query=dish.name),
+                IntentExtraction(action="confirm"),
+            ],
+            steps=[
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="add_to_cart", arguments={"dish_id": dish.id, "quantity": 1}
+                    )
+                ),
+                AgentStepDecision(reply="Added."),
+            ],
+        )
+        rp1 = client.post(
+            f"/api/chat/threads/{tid2}/turns",
+            headers=headers,
+            json={"message": f"Order {dish.name}"},
+        )
+        assert rp1.status_code == 200
+        assert rp1.json()["phase"] == "AWAITING_CONFIRMATION"
+
+        # Mutate cart outside chat so confirmation becomes stale.
+        ext_r = client.patch(
+            f"/api/cart/items/{dish.id}",
+            headers=headers,
+            json={"quantity": 2},
+        )
+        assert ext_r.status_code == 200
+
+        rp2 = client.post(
+            f"/api/chat/threads/{tid2}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert rp2.status_code == 200
+        bp2 = rp2.json()
+        assert bp2["phase"] == "AWAITING_CONFIRMATION"
+        assert bp2["preview_snapshot"] is not None
+        assert _order_count(engine, uid) == 0
+    finally:
+        _cleanup(engine, uid)
+
+
+def test_discovery_pivot_from_awaiting_confirmation_clears_confirmation(
+    mt_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    """ADV-12 regression: pivoting to DISCOVERY disarms pending confirmation."""
+    client, clock, cfg, engine = mt_env
+    dish = _r001_veg_dishes(engine)[0]
+    uid, headers = _eval_user(client, cfg, clock, diet="veg", city="Bengaluru", budget=500)
+    try:
+        tid = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="order", query=dish.name),
+                IntentExtraction(action="search", cuisine="Desserts"),
+                IntentExtraction(action="confirm"),
+            ],
+            steps=[
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="add_to_cart", arguments={"dish_id": dish.id, "quantity": 1}
+                    )
+                ),
+                AgentStepDecision(reply="Added."),
+                AgentStepDecision(reply="Here are some desserts. Want me to add one?"),
+                AgentStepDecision(reply="Sure, which dessert would you like to add?"),
+            ],
+        )
+
+        r1 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": f"Order {dish.name}"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["phase"] == "AWAITING_CONFIRMATION"
+        assert r1.json()["has_pending_confirmation"] is True
+
+        r2 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "Show me some desserts instead"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["phase"] == "DISCOVERY"
+        assert r2.json()["has_pending_confirmation"] is False
+
+        r3 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["phase"] == "DISCOVERY"
+        assert r3.json()["order_snapshot"] is None
+        assert _order_count(engine, uid) == 0
+    finally:
+        _cleanup(engine, uid)
+
+
+def test_decline_clears_confirmation_so_subsequent_yes_previews_not_places(
+    mt_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    """Declining disarms confirmation so a later 'yes' refreshes preview instead of placing."""
+    client, clock, cfg, engine = mt_env
+    dish = _r001_veg_dishes(engine)[0]
+    uid, headers = _eval_user(client, cfg, clock, diet="veg", city="Bengaluru", budget=500)
+    try:
+        tid = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="order", query=dish.name),
+                IntentExtraction(action="decline"),
+                IntentExtraction(action="confirm"),
+            ],
+            steps=[
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="add_to_cart", arguments={"dish_id": dish.id, "quantity": 1}
+                    )
+                ),
+                AgentStepDecision(reply="Added."),
+            ],
+        )
+
+        r1 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": f"Order {dish.name}"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["phase"] == "AWAITING_CONFIRMATION"
+
+        r2 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "no, don't order yet"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["phase"] == "DISCOVERY"
+        assert r2.json()["has_pending_confirmation"] is False
+
+        r3 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r3.status_code == 200
+        b3 = r3.json()
+        assert b3["phase"] == "AWAITING_CONFIRMATION"
+        assert b3["preview_snapshot"] is not None
+        assert b3["order_snapshot"] is None
+        assert _order_count(engine, uid) == 0
+    finally:
+        _cleanup(engine, uid)
+
+
+def test_failed_swap_asking_question_disarms_confirmation(
+    mt_env: tuple[TestClient, FakeClock, Settings, Engine],
+) -> None:
+    """ADV-16 regression: non-mutating CART_EDIT asking a follow-up question disarms confirm."""
+    client, clock, cfg, engine = mt_env
+    dish = _r001_veg_dishes(engine)[0]
+    uid, headers = _eval_user(client, cfg, clock, diet="veg", city="Bengaluru", budget=500)
+    try:
+        tid = client.post("/api/chat/threads", headers=headers).json()["thread_id"]
+        client.app.state.agent_model_adapter = ScriptedModelAdapter(  # type: ignore[attr-defined]
+            intents=[
+                IntentExtraction(action="order", query=dish.name),
+                IntentExtraction(action="edit_cart", dish_reference="chicken biryani"),
+                IntentExtraction(action="confirm"),
+            ],
+            steps=[
+                AgentStepDecision(
+                    tool_call=ToolCallProposal(
+                        tool_name="add_to_cart", arguments={"dish_id": dish.id, "quantity": 1}
+                    )
+                ),
+                AgentStepDecision(reply="Added."),
+                AgentStepDecision(
+                    reply=(
+                        "Chicken biryani conflicts with your veg preference. "
+                        "Want me to swap for another veg dish?"
+                    )
+                ),
+                AgentStepDecision(reply="Which veg dish would you like instead?"),
+            ],
+        )
+
+        r1 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": f"Order {dish.name}"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["phase"] == "AWAITING_CONFIRMATION"
+
+        r2 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "swap it for chicken biryani"},
+        )
+        assert r2.status_code == 200
+        assert r2.json()["phase"] == "DISCOVERY"
+        assert r2.json()["has_pending_confirmation"] is False
+
+        r3 = client.post(
+            f"/api/chat/threads/{tid}/turns",
+            headers=headers,
+            json={"message": "yes"},
+        )
+        assert r3.status_code == 200
+        assert r3.json()["phase"] == "DISCOVERY"
+        assert r3.json()["order_snapshot"] is None
+        assert _order_count(engine, uid) == 0
+    finally:
+        _cleanup(engine, uid)

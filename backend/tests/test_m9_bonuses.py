@@ -17,7 +17,8 @@ from sqlalchemy.orm import Session
 from app.agent.intent import IntentExtraction
 from app.agent.llm import AgentStepDecision, ScriptedModelAdapter, ToolCallProposal
 from app.auth.security import decode_access_token
-from app.catalogue.time_of_day import resolve_meal_slot
+from app.catalogue.time_of_day import resolve_meal_slot, suggest_time_of_day
+from app.catalogue.weather import classify_weather
 from app.clock import FakeClock
 from app.config import Settings
 from app.db.models import (
@@ -105,6 +106,16 @@ def test_time_of_day_ist_slots_and_safety_guards(
     )  # 17:00
     assert resolve_meal_slot(datetime(2026, 12, 24, 15, 0, tzinfo=UTC))[0] == "dinner"  # 20:30
     assert resolve_meal_slot(datetime(2026, 12, 24, 18, 30, tzinfo=UTC))[0] == "late_night"  # 00:00
+
+    # Check weather classification buckets (rainy, hot, cool, pleasant).
+    w_rain = classify_weather(city="Mumbai", temperature_c=26.2, weather_code=61)
+    assert w_rain.condition == "rainy" and "Rainy" in w_rain.label
+    w_hot = classify_weather(city="Delhi", temperature_c=37.4, weather_code=0)
+    assert w_hot.condition == "hot" and "Hot" in w_hot.label
+    w_cool = classify_weather(city="Bengaluru", temperature_c=17.5, weather_code=2)
+    assert w_cool.condition == "cool" and "Cool" in w_cool.label
+    w_ok = classify_weather(city="Pune", temperature_c=25.0, weather_code=1)
+    assert w_ok.condition == "pleasant" and "Pleasant" in w_ok.label
 
     clock = FakeClock(datetime(2026, 12, 24, 7, 30, tzinfo=UTC))  # 13:00 IST lunch
     cfg = _make_settings(test_settings)
@@ -405,3 +416,105 @@ def test_speech_pipeline_selects_gnani_with_key_and_falls_back(
     assert provider_g == "gnani"
     assert stt_g.__class__.__module__.startswith("livekit.plugins.gnani")
     assert tts_g.__class__.__module__.startswith("livekit.plugins.gnani")
+
+
+def test_voice_room_hmac_worker_auth(
+    seeded_engine_m9: Engine, test_settings: Settings
+) -> None:
+    import hashlib
+    import hmac
+
+    clock = FakeClock(datetime(2026, 12, 24, 6, 30, tzinfo=UTC))
+    cfg = _make_settings(test_settings, with_livekit=True)
+    app = create_app(settings=cfg, clock=clock)
+    uid: uuid.UUID | None = None
+    try:
+        with TestClient(app) as client:
+            twiggy_tok, uid, headers = _eval_user(client, cfg, clock)
+            tok_res = client.post("/api/voice/token", headers=headers, json={})
+            assert tok_res.status_code == 200
+            body = tok_res.json()
+            room_name = body["room_name"]
+
+            # LiveKit metadata still contains zero Twiggy JWTs.
+            claims = jwt.decode(
+                body["token"],
+                cfg.livekit_api_secret.get_secret_value(),  # type: ignore[union-attr]
+                algorithms=["HS256"],
+            )
+            assert twiggy_tok not in json.dumps(claims)
+
+            # Invalid / missing HMAC is rejected with 401.
+            bad = client.post(
+                f"/api/voice/rooms/{room_name}/utterance",
+                headers={"X-Voice-Worker-Auth": "deadbeef"},
+                json={"transcript": "something nice", "is_final": True},
+            )
+            assert bad.status_code == 401
+
+            # Valid HMAC commits the utterance for the authenticated room owner.
+            secret = cfg.livekit_api_secret.get_secret_value()  # type: ignore[union-attr]
+            sig = hmac.new(
+                secret.encode("utf-8"),
+                room_name.encode("utf-8"),
+                hashlib.sha256,
+            ).hexdigest()
+            ok = client.post(
+                f"/api/voice/rooms/{room_name}/utterance",
+                headers={"X-Voice-Worker-Auth": sig},
+                json={"transcript": "something nice", "is_final": True},
+            )
+            assert ok.status_code == 200
+            data = ok.json()
+            assert data["committed"] is True
+            assert data["guard_blocked"] is False
+    finally:
+        if uid is not None:
+            _cleanup(seeded_engine_m9, uid)
+
+
+def test_weather_aware_suggestions_fail_open_and_boost_softly(
+    seeded_engine_m9: Engine, test_settings: Settings
+) -> None:
+    clock = FakeClock(datetime(2026, 12, 24, 15, 0, tzinfo=UTC))  # 20:30 IST dinner
+    cfg = _make_settings(test_settings)
+    app = create_app(settings=cfg, clock=clock)
+    uid: uuid.UUID | None = None
+    try:
+        with TestClient(app) as client:
+            _, uid, _ = _eval_user(
+                client, cfg, clock, diet="veg", allergens=["peanut"], city="Delhi"
+            )
+            with Session(seeded_engine_m9) as db:
+                rainy_res = suggest_time_of_day(
+                    db,
+                    user_id=uid,
+                    clock=clock,
+                    availability_mode="challenge",
+                    limit=4,
+                    weather_fetcher=lambda city: classify_weather(
+                        city=city, temperature_c=23.4, weather_code=61
+                    ),
+                )
+                assert rainy_res["meal_slot"] == "dinner"
+                assert rainy_res["auto_order"] is False
+                assert rainy_res["requires_user_confirmation"] is True
+                assert rainy_res["weather"]["condition"] == "rainy"
+                assert "rainy" in rainy_res["greeting"].lower()
+                assert len(rainy_res["suggestions"]) > 0
+                assert all("weather_match" in s for s in rainy_res["suggestions"])
+
+                # Fail-open: unavailable weather returns weather=None without breaking picks.
+                offline_res = suggest_time_of_day(
+                    db,
+                    user_id=uid,
+                    clock=clock,
+                    availability_mode="challenge",
+                    limit=4,
+                    weather_fetcher=lambda _city: None,
+                )
+                assert offline_res["weather"] is None
+                assert len(offline_res["suggestions"]) > 0
+    finally:
+        if uid is not None:
+            _cleanup(seeded_engine_m9, uid)

@@ -2,6 +2,8 @@ import type {
   ApiErrorPayload,
   AuthResponse,
   CartSnapshot,
+  GroupOrderHostSession,
+  GroupOrderPublicView,
   HighValueApprovalResponse,
   MenuResponse,
   OrderDetail,
@@ -108,9 +110,9 @@ export const api = {
   signup(body: {
     email: string;
     password: string;
-    diet: string;
-    allergens: string[];
-    city: string;
+    diet?: string;
+    allergens?: string[];
+    city?: string;
     default_budget_inr?: number | null;
     address_line?: string | null;
   }): Promise<AuthResponse> {
@@ -133,17 +135,24 @@ export const api = {
     return request<Profile>("/api/profile");
   },
 
-  updateProfile(body: {
-    diet?: string;
-    allergens?: string[];
-    default_budget_inr?: number | null;
-    city?: string;
-    address_line?: string | null;
-  }): Promise<Profile> {
-    return request<Profile>("/api/profile", {
-      method: "PATCH",
-      body: JSON.stringify(body),
-    });
+  updateProfile(
+    body: {
+      diet?: string;
+      allergens?: string[];
+      default_budget_inr?: number | null;
+      city?: string;
+      address_line?: string | null;
+    },
+    tokenOverride?: string | null,
+  ): Promise<Profile> {
+    return request<Profile>(
+      "/api/profile",
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+      tokenOverride,
+    );
   },
 
   getPreferences(): Promise<PreferenceMemory> {
@@ -354,5 +363,72 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ...body, stream: false }),
     });
+  },
+
+  createGroupOrder(body?: {
+    restaurant_id?: string;
+    ttl_minutes?: number;
+  }): Promise<GroupOrderHostSession> {
+    return request<GroupOrderHostSession>("/api/group-orders", {
+      method: "POST",
+      body: JSON.stringify(body ?? {}),
+    });
+  },
+
+  getActiveGroupOrder(): Promise<{ session: GroupOrderHostSession | null }> {
+    return request<{ session: GroupOrderHostSession | null }>("/api/group-orders/active");
+  },
+
+  setGroupOrderLock(sessionId: string, locked: boolean): Promise<GroupOrderHostSession> {
+    return request<GroupOrderHostSession>(
+      `/api/group-orders/${encodeURIComponent(sessionId)}/lock`,
+      {
+        method: "POST",
+        body: JSON.stringify({ locked }),
+      },
+    );
+  },
+
+  getPublicGroupOrder(
+    shareToken: string,
+    participantToken?: string | null,
+  ): Promise<GroupOrderPublicView> {
+    const headers: Record<string, string> = {};
+    if (participantToken) headers["X-Group-Participant-Token"] = participantToken;
+    return request<GroupOrderPublicView>(
+      `/api/group-orders/share/${encodeURIComponent(shareToken)}`,
+      { headers },
+    );
+  },
+
+  addPublicGroupOrderItem(
+    shareToken: string,
+    body: { participant_name: string; dish_id: string; quantity?: number },
+    participantToken?: string | null,
+  ): Promise<GroupOrderPublicView> {
+    const headers: Record<string, string> = {};
+    if (participantToken) headers["X-Group-Participant-Token"] = participantToken;
+    return request<GroupOrderPublicView>(
+      `/api/group-orders/share/${encodeURIComponent(shareToken)}/items`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ ...body, quantity: body.quantity ?? 1 }),
+      },
+    );
+  },
+
+  removePublicGroupOrderItem(
+    shareToken: string,
+    entryId: string,
+    participantToken: string,
+  ): Promise<GroupOrderPublicView> {
+    return request<GroupOrderPublicView>(
+      `/api/group-orders/share/${encodeURIComponent(shareToken)}/items/${encodeURIComponent(entryId)}`,
+      {
+        method: "DELETE",
+        headers: { "X-Group-Participant-Token": participantToken },
+      },
+    );
   },
 };

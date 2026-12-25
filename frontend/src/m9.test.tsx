@@ -12,11 +12,15 @@ vi.mock("livekit-client", () => ({
   RoomEvent: {
     TrackSubscribed: "trackSubscribed",
     TrackUnsubscribed: "trackUnsubscribed",
+    ParticipantConnected: "participantConnected",
+    ParticipantDisconnected: "participantDisconnected",
+    ParticipantAttributesChanged: "participantAttributesChanged",
     Disconnected: "disconnected",
   },
   Track: { Kind: { Audio: "audio" } },
   Room: class MockRoom {
     localParticipant = { setMicrophoneEnabled: setMicMock };
+    remoteParticipants = new Map();
     on = vi.fn();
     connect = connectMock;
     disconnect = disconnectMock;
