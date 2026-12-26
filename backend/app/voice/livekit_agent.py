@@ -251,7 +251,7 @@ async def entrypoint(ctx: JobContext) -> None:
         },
         aec_warmup_duration=0.0,
     )
-    worker_secret = (
+    worker_secret = os.environ.get("TWIGGY_VOICE_WORKER_SECRET", "").strip() or (
         cfg.livekit_api_secret.get_secret_value().strip() if cfg.livekit_api_secret else None
     )
     await session.start(
