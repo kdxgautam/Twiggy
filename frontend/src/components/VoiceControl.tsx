@@ -22,7 +22,6 @@ export function VoiceControl({ threadId, onSessionEnded }: VoiceControlProps) {
   const roomRef = useRef<Room | null>(null);
   const audioContainerRef = useRef<HTMLDivElement>(null);
   const greetingAudioRef = useRef<HTMLAudioElement | null>(null);
-  const greetingTimerRef = useRef<number | null>(null);
 
   function syncAgentStateFromRoom(room: Room) {
     const remotes = room.remoteParticipants;
@@ -50,10 +49,6 @@ export function VoiceControl({ threadId, onSessionEnded }: VoiceControlProps) {
   }
 
   function stopGreetingAudio() {
-    if (greetingTimerRef.current !== null) {
-      window.clearTimeout(greetingTimerRef.current);
-      greetingTimerRef.current = null;
-    }
     if (greetingAudioRef.current) {
       try {
         greetingAudioRef.current.pause();
@@ -113,26 +108,23 @@ export function VoiceControl({ threadId, onSessionEnded }: VoiceControlProps) {
     setError(null);
     setConnecting(true);
     setStatusText("Connecting voice…");
-    // Play pre-synthesized deterministic Gnani greeting after 2s
-    // so LiveKit gets extra time to connect in parallel behind it.
+    // Play pre-synthesized deterministic Gnani greeting immediately
+    // while LiveKit connects in parallel behind it.
     stopGreetingAudio();
     if (typeof Audio !== "undefined") {
-      greetingTimerRef.current = window.setTimeout(() => {
-        greetingTimerRef.current = null;
-        try {
-          const greeting = new Audio("/genie-greeting.wav");
-          greeting.muted = speakerMuted;
-          greetingAudioRef.current = greeting;
-          const playResult = greeting.play();
-          if (playResult && typeof playResult.catch === "function") {
-            playResult.catch(() => {
-              // ignore autoplay blocks or jsdom stub errors
-            });
-          }
-        } catch {
-          // ignore environments without Audio playback support
+      try {
+        const greeting = new Audio("/genie-greeting.wav");
+        greeting.muted = speakerMuted;
+        greetingAudioRef.current = greeting;
+        const playResult = greeting.play();
+        if (playResult && typeof playResult.catch === "function") {
+          playResult.catch(() => {
+            // ignore autoplay blocks or jsdom stub errors
+          });
         }
-      }, 2000);
+      } catch {
+        // ignore environments without Audio playback support
+      }
     }
     try {
       const tokenRes = await api.getVoiceToken(threadId);
