@@ -14,6 +14,7 @@ import { Sidebar, type AppView } from "./components/Sidebar";
 import { useOrderLiveStream } from "./hooks/useOrderLiveStream";
 import type {
   CartSnapshot,
+  ChatMessageEntry,
   GroupOrderHostSession,
   HighValueApprovalResponse,
   PreviewOrderResponse,
@@ -37,6 +38,11 @@ export function App() {
   const [chatError, setChatError] = useState<string | null>(null);
   const [streamingReply, setStreamingReply] = useState("");
   const [streamingTools, setStreamingTools] = useState<StreamingToolStatus[]>([]);
+  const [optimisticUserMsg, setOptimisticUserMsg] = useState<{
+    threadId: string | null;
+    baseCount: number;
+    message: ChatMessageEntry;
+  } | null>(null);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [lastTurnTraces, setLastTurnTraces] = useState<Record<string, ToolTraceEntry[]>>({});
   const [usualOrder, setUsualOrder] = useState<UsualOrderResponse | null>(null);
@@ -68,6 +74,7 @@ export function App() {
     setHvApproval(null);
     setStreamingReply("");
     setStreamingTools([]);
+    setOptimisticUserMsg(null);
     setSyncNotice(null);
     setLastTurnTraces({});
     setUsualOrder(null);
@@ -220,6 +227,7 @@ export function App() {
     setChatSending(false);
     setStreamingReply("");
     setStreamingTools([]);
+    setOptimisticUserMsg(null);
     setSyncNotice(
       "Stopped streaming and re-synced authoritative server state. " +
         "Any already-completed server actions were not rolled back.",
@@ -244,6 +252,7 @@ export function App() {
     setActiveThreadId(created.thread_id);
     setView("chat");
     setChatError(null);
+    setOptimisticUserMsg(null);
     setSyncNotice(null);
     navDrawerRef.current?.close();
     await queryClient.invalidateQueries({ queryKey: ["threads"] });
@@ -254,6 +263,15 @@ export function App() {
     setSyncNotice(null);
     setStreamingReply("");
     setStreamingTools([]);
+    setOptimisticUserMsg({
+      threadId: activeThreadId,
+      baseCount: (messagesQuery.data?.messages ?? []).length,
+      message: {
+        role: "user",
+        content: message,
+        turn_id: `optimistic-${Date.now()}`,
+      },
+    });
     setChatSending(true);
     const controller = new AbortController();
     turnAbortRef.current = controller;
@@ -264,6 +282,7 @@ export function App() {
 
     try {
       const tid = await ensureThread();
+      setOptimisticUserMsg((prev) => (prev ? { ...prev, threadId: tid } : prev));
       await streamThreadTurn(
         tid,
         { message },
@@ -336,6 +355,7 @@ export function App() {
       setChatSending(false);
       setStreamingReply("");
       setStreamingTools([]);
+      setOptimisticUserMsg(null);
     }
   }
 
@@ -692,11 +712,21 @@ export function App() {
             </button>
           </header>
 
-          {view === "chat" && (
-            <ChatWorkspace
-              profile={profileQuery.data ?? null}
-              phase={messagesQuery.data?.phase ?? "INTAKE"}
-              messages={messagesQuery.data?.messages ?? []}
+          {view === "chat" && (() => {
+            const serverMessages = messagesQuery.data?.messages ?? [];
+            const showOptimistic =
+              optimisticUserMsg !== null &&
+              (optimisticUserMsg.threadId === activeThreadId ||
+                optimisticUserMsg.threadId === null) &&
+              serverMessages.length <= optimisticUserMsg.baseCount;
+            const displayedMessages = showOptimistic
+              ? [...serverMessages, optimisticUserMsg.message]
+              : serverMessages;
+            return (
+              <ChatWorkspace
+                profile={profileQuery.data ?? null}
+                phase={messagesQuery.data?.phase ?? "INTAKE"}
+                messages={displayedMessages}
               lastTurnTraces={lastTurnTraces}
               pendingQuestion={messagesQuery.data?.pending_question ?? null}
               sending={chatSending}
@@ -727,10 +757,11 @@ export function App() {
                   });
                 }
               }}
-              onSendMessage={handleSendMessage}
-              onCancelTurn={handleCancelTurn}
-            />
-          )}
+                onSendMessage={handleSendMessage}
+                onCancelTurn={handleCancelTurn}
+              />
+            );
+          })()}
 
           {view === "browse" && <CatalogueBrowser onAddToCart={handleAddToCart} />}
 
