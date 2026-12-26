@@ -155,7 +155,10 @@ def create_app(
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
             conninfo=_psycopg_conninfo(cfg.database_url),
+            min_size=0,
             max_size=10,
+            max_idle=120,
+            check=AsyncConnectionPool.check_connection,
             kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
             open=False,
         )

@@ -32,6 +32,7 @@ def get_engine(database_url: str) -> Engine:
     return create_engine(
         normalize_sqlalchemy_url(database_url),
         pool_pre_ping=True,
+        pool_recycle=240,
         connect_args={"prepare_threshold": 0},
         future=True,
     )
