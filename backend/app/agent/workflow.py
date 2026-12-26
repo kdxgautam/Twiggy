@@ -151,19 +151,20 @@ def _format_conflict_summary(zero_summary: dict[str, Any]) -> str:
     hard = zero_summary.get("hard_constraints_preserved") or {}
     city = str(hard.get("city", "your city"))
     alts = zero_summary.get("negotiable_alternatives") or []
-    seen_names: set[str] = set()
+    seen_entries: set[tuple[str, str]] = set()
     options: list[str] = []
     for alt in alts:
         for s in alt.get("sample_dishes") or []:
             name = str(s.get("dish_name") or "").strip()
-            if not name or name.lower() in seen_names:
+            rest_name = str(s.get("restaurant_name") or "").strip()
+            key = (name.lower(), rest_name.lower())
+            if not name or key in seen_entries:
                 continue
-            seen_names.add(name.lower())
+            seen_entries.add(key)
             price = s.get("price_inr")
-            if price is not None:
-                options.append(f"- **{name}** — {_fmt_inr(float(price))}")
-            else:
-                options.append(f"- **{name}**")
+            price_txt = f" — {_fmt_inr(float(price))}" if price is not None else ""
+            rest_txt = f" · {rest_name}" if rest_name else ""
+            options.append(f"- **{name}**{price_txt}{rest_txt}")
             if len(options) >= 3:
                 break
         if len(options) >= 3:

@@ -250,6 +250,11 @@ def test_conflict_and_preview_replies_are_structured_and_concise() -> None:
                 "matching_dish_count": 38,
                 "sample_dishes": [
                     {"dish_name": "Chilli Paneer", "price_inr": 184.0},
+                    {
+                        "dish_name": "Fruit Custard",
+                        "restaurant_name": "Sweet Co 111",
+                        "price_inr": 100.0,
+                    },
                     {"dish_name": "Kadai Paneer", "price_inr": 272.5},
                 ],
             }
@@ -260,8 +265,29 @@ def test_conflict_and_preview_replies_are_structured_and_concise() -> None:
     assert "relaxing query" not in msg.lower()
     assert "open restaurants only" not in msg.lower()
     assert "- **Chilli Paneer** — ₹184" in msg
+    assert "- **Fruit Custard** — ₹100 · Sweet Co 111" in msg
     assert "- **Kadai Paneer** — ₹272.50" in msg
     assert "{" not in msg
+
+    desert_intent = try_fast_path_intent("show me whats in desert", phase="DISCOVERY")
+    assert desert_intent is not None
+    assert desert_intent.action == "search"
+    assert desert_intent.cuisine == "Desserts"
+    assert desert_intent.query is None
+
+    desserts_budget = try_fast_path_intent("show me desserts under 200", phase="DISCOVERY")
+    assert desserts_budget is not None
+    assert desserts_budget.action == "search"
+    assert desserts_budget.cuisine == "Desserts"
+    assert desserts_budget.max_total_inr == 200
+    assert desserts_budget.query is None
+
+    biryani_order = try_fast_path_intent("order chicken biryani under 350", phase="DISCOVERY")
+    assert biryani_order is not None
+    assert biryani_order.action == "order"
+    assert biryani_order.cuisine is None
+    assert biryani_order.query == "chicken biryani"
+    assert biryani_order.max_total_inr == 350
 
     preview_msg = _format_preview_reply(
         {

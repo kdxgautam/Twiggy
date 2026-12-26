@@ -294,7 +294,7 @@ _SUGGEST_VERB_RE = re.compile(
     r"what to eat|show me)\b"
 )
 _CUISINE_SYNONYMS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:sweet|sweets|dessert|desserts|mithai|meetha)\b"), "Desserts"),
+    (re.compile(r"\b(?:sweet|sweets|dessert|desserts|desert|deserts|mithai|meetha)\b"), "Desserts"),
     (re.compile(r"\b(?:healthy|diet food|low cal|nutritious)\b"), "Healthy"),
     (re.compile(r"\b(?:south indian)\b"), "South Indian"),
     (re.compile(r"\b(?:north indian)\b"), "North Indian"),
@@ -393,6 +393,17 @@ _GENERIC_QUERY_TOKENS = frozenset(
         "for",
         "to",
         "eat",
+        "what",
+        "whats",
+        "s",
+        "is",
+        "are",
+        "in",
+        "of",
+        "on",
+        "available",
+        "menu",
+        "there",
     }
 )
 
@@ -442,11 +453,21 @@ def _try_fast_order_or_search(cleaned: str, tokens: set[str]) -> IntentExtractio
         spice_max = 2
         rest = re.sub(r"\bmild\b", " ", rest)
 
+    cuisine: str | None = None
+    for pat, canonical_cuisine in _CUISINE_SYNONYMS:
+        if canonical_cuisine == "Biryani":
+            continue
+        if pat.search(rest):
+            cuisine = canonical_cuisine
+            rest = pat.sub(" ", rest)
+            break
+
     rem_tokens = [t for t in re.findall(r"[a-z0-9]+", rest) if t not in _GENERIC_QUERY_TOKENS]
     query = " ".join(rem_tokens) if rem_tokens else None
 
     if (
         query is None
+        and cuisine is None
         and diet is None
         and max_total_inr is None
         and max_eta_minutes is None
@@ -458,6 +479,7 @@ def _try_fast_order_or_search(cleaned: str, tokens: set[str]) -> IntentExtractio
     return IntentExtraction(
         action=action,
         diet=diet,
+        cuisine=cuisine,
         query=query,
         max_total_inr=max_total_inr,
         max_eta_minutes=max_eta_minutes,
